@@ -1,0 +1,6 @@
+{
+  "identifier": "dock",
+  "description": "Allow the dock close button to close its window.",
+  "windows": ["main"],
+  "permissions": ["core:window:allow-close"]
+}

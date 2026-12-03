@@ -1,0 +1,83 @@
+import { useState, type FormEvent } from "react";
+import { ArrowLeft } from "@phosphor-icons/react";
+import { ImageAccordion, sources, type Source } from "./ImageAccordion";
+
+export type Account = {
+  email: string;
+  name: string;
+  provider?: Source;
+  mode?: "browser" | "device";
+  organization?: { startUrl: string; region: string };
+};
+
+export function accountKey(account: Account) {
+  return JSON.stringify([account.email, account.provider, account.organization?.startUrl]);
+}
+
+function organizationUrl(raw: string) {
+  try {
+    const url = new URL(raw);
+    if (url.protocol === "https:" && !url.username && !url.password && !/[?#]/.test(url.href)) return url.href;
+  } catch { /* Report invalid input on the field. */ }
+  return null;
+}
+
+export function AccountForm({ pending, onSave, onCancel, clearError }: {
+  pending: boolean;
+  onSave: (account: Account) => void;
+  onCancel: () => void;
+  clearError: () => void;
+}) {
+  const [provider, setProvider] = useState<Source | null>(null);
+  const social = provider === "github" || provider === "google";
+
+  function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!provider) return;
+    const form = event.currentTarget;
+    const data = new FormData(form);
+    const email = String(data.get("email")).trim().toLowerCase();
+    const account: Account = {
+      email, name: String(data.get("name")).trim() || email.split("@")[0],
+      provider, mode: social && data.get("mode") === "browser" ? "browser" : "device",
+    };
+    if (provider === "idc") {
+      const input = form.elements.namedItem("startUrl") as HTMLInputElement;
+      const startUrl = organizationUrl(input.value.trim());
+      if (!startUrl) {
+        input.setCustomValidity("请输入组织的 HTTPS 起始地址，不含账号、查询参数或片段。");
+        input.reportValidity();
+        return;
+      }
+      account.organization = { startUrl, region: String(data.get("region")).trim() };
+    }
+    onSave(account);
+  }
+
+  if (!provider) return <>
+    <ImageAccordion onChoose={setProvider} />
+    <div className="hdl-keys"><button type="button" className="hdl-go hdl-secondary" onClick={onCancel}>取消</button></div>
+  </>;
+
+  return <form key={provider} className="hdl-form" aria-label={sources[provider].label} onSubmit={save}>
+    <button className="hdl-source-back" type="button" aria-label="重新选择账户类型" onClick={() => {
+      clearError(); setProvider(null);
+    }}><ArrowLeft size={14} />{sources[provider].label}</button>
+    <label>账户邮箱<input autoFocus required type="email" name="email" autoComplete="off" maxLength={254}/></label>
+    <label>昵称<input name="name" autoComplete="off" maxLength={40}/></label>
+    {social && <label>授权方式<select name="mode" defaultValue="browser">
+      <option value="browser">浏览器授权</option><option value="device">设备码</option>
+    </select></label>}
+    {provider === "idc" && <>
+      <label>组织起始地址<input type="url" name="startUrl" required maxLength={2048}
+        autoComplete="off" spellCheck={false} placeholder="https://…"
+        onInput={event => event.currentTarget.setCustomValidity("")}/></label>
+      <label>SSO 区域<input name="region" required maxLength={63} autoComplete="off" spellCheck={false}
+        placeholder="us-east-1" pattern="[a-z]{2,}(-[a-z0-9]+)+-[1-9][0-9]*"/></label>
+    </>}
+    <div className="hdl-keys">
+      <button type="button" className="hdl-go hdl-secondary" disabled={pending} onClick={onCancel}>取消</button>
+      <button className="hdl-go" disabled={pending}>保存资料</button>
+    </div>
+  </form>;
+}
