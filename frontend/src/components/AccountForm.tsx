@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from "react";
+import { Button, FieldError, Form, Input, Label, Radio, RadioGroup, TextField } from "@heroui/react";
 import { ArrowLeft } from "@phosphor-icons/react";
 import { ImageAccordion, sources, type Source } from "./ImageAccordion";
 
@@ -42,13 +43,8 @@ export function AccountForm({ pending, onSave, onCancel, clearError }: {
       provider, mode: social && data.get("mode") === "browser" ? "browser" : "device",
     };
     if (provider === "idc") {
-      const input = form.elements.namedItem("startUrl") as HTMLInputElement;
-      const startUrl = organizationUrl(input.value.trim());
-      if (!startUrl) {
-        input.setCustomValidity("请输入组织的 HTTPS 起始地址，不含账号、查询参数或片段。");
-        input.reportValidity();
-        return;
-      }
+      const startUrl = organizationUrl(String(data.get("startUrl")).trim());
+      if (!startUrl) return;
       account.organization = { startUrl, region: String(data.get("region")).trim() };
     }
     onSave(account);
@@ -56,28 +52,38 @@ export function AccountForm({ pending, onSave, onCancel, clearError }: {
 
   if (!provider) return <>
     <ImageAccordion onChoose={setProvider} />
-    <div className="hdl-keys"><button type="button" className="hdl-go hdl-secondary" onClick={onCancel}>取消</button></div>
+    <div className="hdl-keys"><Button variant="secondary" onPress={onCancel}>取消</Button></div>
   </>;
 
-  return <form key={provider} className="hdl-form" aria-label={sources[provider].label} onSubmit={save}>
-    <button className="hdl-source-back" type="button" aria-label="重新选择账户类型" onClick={() => {
+  return <Form key={provider} className="hdl-form" aria-label={sources[provider].label} onSubmit={save}>
+    <Button size="sm" variant="tertiary" className="justify-self-start" aria-label="重新选择账户类型" onPress={() => {
       clearError(); setProvider(null);
-    }}><ArrowLeft size={14} />{sources[provider].label}</button>
-    <label>账户邮箱<input autoFocus required type="email" name="email" autoComplete="off" maxLength={254}/></label>
-    <label>昵称<input name="name" autoComplete="off" maxLength={40}/></label>
-    {social && <label>授权方式<select name="mode" defaultValue="browser">
-      <option value="browser">浏览器授权</option><option value="device">设备码</option>
-    </select></label>}
+    }}><ArrowLeft size={14} />{sources[provider].label}</Button>
+    <TextField autoFocus isRequired type="email" name="email" autoComplete="off" maxLength={254}>
+      <Label>账户邮箱</Label><Input /><FieldError />
+    </TextField>
+    <TextField name="name" autoComplete="off" maxLength={40}>
+      <Label>昵称</Label><Input />
+    </TextField>
+    {social && <RadioGroup name="mode" defaultValue="browser" orientation="horizontal">
+      <Label>授权方式</Label>
+      <div className="flex flex-wrap gap-4">
+        <Radio value="browser"><Radio.Content><Radio.Control><Radio.Indicator /></Radio.Control>浏览器授权</Radio.Content></Radio>
+        <Radio value="device"><Radio.Content><Radio.Control><Radio.Indicator /></Radio.Control>设备码</Radio.Content></Radio>
+      </div>
+    </RadioGroup>}
     {provider === "idc" && <>
-      <label>组织起始地址<input type="url" name="startUrl" required maxLength={2048}
-        autoComplete="off" spellCheck={false} placeholder="https://…"
-        onInput={event => event.currentTarget.setCustomValidity("")}/></label>
-      <label>SSO 区域<input name="region" required maxLength={63} autoComplete="off" spellCheck={false}
-        placeholder="us-east-1" pattern="[a-z]{2,}(-[a-z0-9]+)+-[1-9][0-9]*"/></label>
+      <TextField type="url" name="startUrl" isRequired maxLength={2048} autoComplete="off"
+        validate={value => organizationUrl(value.trim()) ? null : "请输入组织的 HTTPS 起始地址，不含账号、查询参数或片段。"}>
+        <Label>组织起始地址</Label><Input spellCheck={false} placeholder="https://…" /><FieldError />
+      </TextField>
+      <TextField name="region" isRequired maxLength={63} autoComplete="off" pattern="[a-z]{2,}(-[a-z0-9]+)+-[1-9][0-9]*">
+        <Label>SSO 区域</Label><Input spellCheck={false} placeholder="us-east-1" /><FieldError />
+      </TextField>
     </>}
     <div className="hdl-keys">
-      <button type="button" className="hdl-go hdl-secondary" disabled={pending} onClick={onCancel}>取消</button>
-      <button className="hdl-go" disabled={pending}>保存资料</button>
+      <Button type="button" variant="secondary" isDisabled={pending} onPress={onCancel}>取消</Button>
+      <Button type="submit" isDisabled={pending}>保存资料</Button>
     </div>
-  </form>;
+  </Form>;
 }

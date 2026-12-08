@@ -1,8 +1,20 @@
+@import "tailwindcss" source(".");
+@import "@heroui/styles";
+
 :root {
-  --text: #202332;
-  --surface: #f8f8ff;
+  color-scheme: only light;
+  --text: #223028;
+  --ui: Inter, -apple-system, "PingFang SC", sans-serif;
+  --mono: ui-monospace, "SFMono-Regular", Consolas, monospace;
+  --panel-paper: #ffffff;
+  --panel-tint: #f4f7f2;
+  --panel-line: #dce3d9;
+  --panel-selected: #e7f4d2;
+  --panel-action: #d5edae;
+  --panel-action-ink: #2c421f;
+  --panel-focus: #55752c;
+  --surface: #fff;
   --line: rgba(255, 255, 255, .48);
-  --ui: Inter, "PingFang SC", sans-serif;
   font-family: var(--ui);
   color: var(--text);
   background: transparent;
@@ -94,3 +106,14 @@ button { font: inherit; }
 @media (prefers-reduced-motion: reduce) {
   .dock-panel, .dock-panel[data-closing="true"] { animation: none; }
 }
+
+.dock-panel { width: min(740px, calc(100vw - 32px)); border-radius: 22px; box-shadow: 0 7px 22px rgba(23,29,23,.16); }
+.dock-panel:has(.launch), .dock-stage[data-section="you"] .dock-panel, .dock-stage[data-section="usage"] .dock-panel { width: min(520px, calc(100vw - 32px)); }
+.dock-stage[data-web="true"] { background-color: var(--panel-tint); }
+.dock-stage[data-web="true"] .dock-anchor:not([style]) { bottom: clamp(12px, 14vh, 130px); }
+.dock-stage[data-web="true"] .dock-anchor:not([style]) .dock-panel { max-height: calc(100dvh - clamp(12px, 14vh, 130px) - 98px); }
+.preview-label { position: absolute; left: 16px; top: 10px; font-size: 11px; color: #596159; }
+.dock-panel :is(button,input,select):focus-visible { outline: 2px solid var(--panel-focus); outline-offset: 2px; }
+.dock-panel .hdl { --accent: var(--panel-action); --accent-foreground: var(--panel-action-ink); --focus: var(--panel-focus); --fill-slab: var(--panel-paper); --fill-on: var(--text); --font-ui: var(--ui); padding: 22px; }
+.hdl-head { margin-bottom: 14px; }
+.dock-panel .hdl-room { flex-wrap: wrap; }

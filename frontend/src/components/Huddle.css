@@ -1,6 +1,7 @@
 /* ══ Huddle ════════════════════════════════════════════════
    lab/Huddle.tsx. The room makes room */
 .hdl {
+  gap: 0;
   --hdl-ink: var(--fill-on, var(--ink, #17181a));
   --hdl-slab: var(--fill-slab, var(--card, #fff));
   --hdl-soft: color-mix(in srgb, var(--fill-on, #17181a) 72%, var(--fill-slab, #fff));
@@ -73,7 +74,6 @@
 
 .hdl[data-live] .hdl-person[data-talking] .hdl-name { color: var(--hdl-ink); font-weight: 500; }
 
-.hdl-go { display: flex; align-items: center; justify-content: center; gap: 8px; flex: 1 1 0; min-width: 0; height: 40px; padding: 0; border: 0; border-radius: 999px; background: var(--hdl-ink); font: inherit; font-size: 14px; font-weight: 500; letter-spacing: -0.01em; color: var(--hdl-slab); cursor: pointer; transition: background-color 220ms ease, color 220ms ease, scale 160ms var(--hdl-out); }
 
 .hdl-keys { display: flex; gap: 8px; margin-top: 16px; }
 
@@ -88,14 +88,10 @@
 
 .hdl-orb { transition: opacity 200ms ease; }
 
-.hdl-go:active { scale: 0.96; }
 
-.hdl-go:focus-visible { outline: 2px solid var(--signal, #2231dd); outline-offset: 2px; }
 
 /* leaving is the one place colour means something */
-.hdl-go[data-in] { background: #e5484d; color: #fff; }
 
-.hdl-go span { animation: hdl-meta 220ms var(--hdl-out) both; }
 
 @media (prefers-reduced-motion: reduce) {
   .hdl[data-live] .hdl-person[data-talking] .hdl-wave i { animation: none; }
@@ -117,23 +113,29 @@
 }
 .dock-panel:has(> .hdl) { width: min(300px, calc(100vw - 20px)); border-radius: 20px; }
 .hdl-room { flex-wrap: wrap; max-height: 174px; overflow: auto; margin-top: 0; padding: 3px; }
-.hdl > .hdl-keys:first-child, .hdl-form label:first-child { margin-top: 0; }
+.hdl > .hdl-keys:first-child { margin-top: 0; }
 .hdl-person { width: 60px; border: 0; padding: 0; background: none; font: inherit; cursor: pointer; }
 .hdl-person[aria-pressed="true"] .hdl-orb { outline: 1px solid var(--hdl-w20); outline-offset: 2px; }
 .hdl-person[aria-pressed="true"] .hdl-name { color: var(--hdl-ink); }
 .hdl-name { max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.hdl-form label { display: block; margin-top: 10px; font-size: 12px; font-weight: 550; }
-.hdl-form input { width: 100%; margin-top: 5px; padding: 9px 11px; border: 1px solid var(--hdl-w20); border-radius: 9px; background: white; color: var(--hdl-ink); font: inherit; font-size: 14px; user-select: text; }
-.hdl-form input:focus-visible,.hdl-person:focus-visible { outline: 2px solid var(--signal); outline-offset: 1px; }
+.hdl-person:focus-visible { outline: 2px solid var(--signal); outline-offset: 1px; }
 .hdl-error,.hdl-confirm p { font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
 .hdl-error { margin-bottom: 0; color: var(--hdl-ink); }
-.hdl-secondary { color: var(--hdl-ink); background: var(--hdl-w6); }
-.hdl-go:disabled { opacity: .5; }
 
-.hdl-form select { width: 100%; margin-top: 5px; padding: 8px; border: 1px solid var(--hdl-w20); border-radius: 9px; color: var(--hdl-ink); background: white; font: inherit; }
 .hdl-source-back { display: inline-flex; align-items: center; gap: 7px; border: 0; border-radius: 999px; background: var(--hdl-w6); color: var(--hdl-ink); padding: 5px 10px; font: inherit; font-size: 12px; cursor: pointer; }
 
 .dock-panel:has(> .hdl .acc) { width: min(372px, calc(100vw - 20px)); }
 .hdl .acc { max-width: 100%; }
 .hdl button.acc-cell { appearance: none; padding: 0; border: 0; background: transparent; cursor: pointer; }
-.hdl .acc-cell:focus-visible { outline: 2px solid white; outline-offset: -4px; }
+.hdl .acc-cell:focus-visible { outline: 2px solid var(--panel-focus); outline-offset: -4px; }
+
+.hdl-cli { padding-bottom: 12px; border-bottom: 1px solid var(--hdl-w12); }
+.hdl-cli + .hdl-room { margin-top: 12px; }
+.hdl-cli-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.hdl-cli-head strong { font-size: 14px; }
+.hdl-cli-status { margin: 8px 0; font-size: 13px; overflow-wrap: anywhere; }
+.hdl-cli-status b { font-weight: 500; user-select: text; }
+.hdl-cli-status span { display: block; color: var(--hdl-soft); font-size: 12px; }
+.hdl-form { display: grid; gap: 12px; }
+.hdl .hdl-keys > button:not([data-icon-only]) { flex: 1; }
+.hdl .hdl-keys > button[aria-label="移除所选账户记录"] { flex: 0 0 40px; }

@@ -6,15 +6,19 @@ import { X } from "lucide-react";
 import { Huddle } from "./components/Huddle";
 import { DOCK, MagnifyingDock, type Section } from "./components/MagnifyingDock";
 
+import { StartPanel, LogsPanel, UsagePanel } from "./components/GatewayPanels";
+
+import { preview } from "./components/gatewayPreview";
+
 type Panels = Partial<Record<Section, ComponentType>>;
-const defaultPanels: Panels = { you: Huddle };
+const defaultPanels: Panels = { start: StartPanel, logs: LogsPanel, usage: UsagePanel, you: Huddle };
 
 function fitWindow(expanded: boolean) {
   return isTauri() ? invoke<void>("fit_dock", { expanded }) : Promise.resolve();
 }
 
 export function App({ panels = defaultPanels }: { panels?: Panels }) {
-  const [opened, setOpened] = useState<Section | null>(null);
+  const [opened, setOpened] = useState<Section | null>(preview ? "start" : null);
   const [previewClosed, setPreviewClosed] = useState(false);
   const [closing, setClosing] = useState(false);
   const [origin, setOrigin] = useState(0);
@@ -122,9 +126,10 @@ export function App({ panels = defaultPanels }: { panels?: Panels }) {
 
   if (previewClosed) return null;
 
-  return <main className="dock-stage" data-surface="glass" onPointerDown={event => {
+  return <main className="dock-stage" data-surface="glass" data-web={!isTauri()} data-section={opened} onPointerDown={event => {
     if (opened && event.target === event.currentTarget) dismiss();
   }}>
+    {preview && <span className="preview-label">交互预览 · 模拟数据</span>}
     <div className="dock-anchor" ref={shell}
       style={webPosition ? { left: webPosition.x, bottom: webPosition.bottom } : undefined}
       onPointerDownCapture={beginDrag} onPointerMove={moveDrag}
@@ -139,7 +144,7 @@ export function App({ panels = defaultPanels }: { panels?: Panels }) {
       aria-label={opened ? "关闭当前面板" : "关闭工具栏"}>
       <X size={10} strokeWidth={2.2} aria-hidden="true" />
     </button>
-    <MagnifyingDock expanded={opened} onSelect={select} labels={!Panel} />
+    <MagnifyingDock expanded={opened} onSelect={select} labels={false} />
     </div>
   </main>;
 }

@@ -68,15 +68,15 @@
   position: absolute;
   inset: 0;
   container-type: inline-size;
-  background: #f0f0ee;
+  background: var(--panel-tint);
   color: #202122;
   pointer-events: none;
   transition: background-color 160ms ease, color 160ms ease;
 }
 
 .acc-cell[data-open] .acc-face {
-  color: #fff;
-  background: #202122;
+  color: var(--panel-action-ink);
+  background: var(--panel-selected);
 }
 
 .acc-icon {

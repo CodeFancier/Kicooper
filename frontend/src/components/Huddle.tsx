@@ -1,9 +1,12 @@
 // Adapted from Bencho’s Huddle (MIT). https://bencho.dev/licence
 import { useLayoutEffect, useRef, useState } from "react";
+import { Button, Card } from "@heroui/react";
 import { GradientAvatar } from "@outpacelabs/avatars";
 import { Plus, Trash } from "@phosphor-icons/react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { AccountForm, accountKey, type Account } from "./AccountForm";
+import { isTauri } from "@tauri-apps/api/core";
+import { CliAccount } from "./CliAccount";
 import { sources } from "./ImageAccordion";
 import "./Huddle.css";
 
@@ -116,11 +119,14 @@ export function Huddle() {
     setSelectedKey(key);
   }
 
-  return <div className="hdl">
+  return <Card className="hdl">
+    <Card.Header className="hdl-head"><h2>{adding ? "添加账户" : "账户"}</h2></Card.Header>
     {adding ? <AccountForm pending={pending} onSave={add} clearError={() => setError("")}
       onCancel={() => {
         setAdding(false); setError(""); requestAnimationFrame(() => addButton.current?.focus());
       }} /> : <>
+      {isTauri() && <CliAccount />}
+      {accounts.length === 0 && <p className="gateway-note">尚未添加本地账户记录。</p>}
       {accounts.length > 0 && (
         <div className="hdl-room" role="group" aria-label="账户列表">
           <AnimatePresence initial={false} mode="popLayout">
@@ -146,18 +152,18 @@ export function Huddle() {
       {removing && selected ? <div className="hdl-confirm">
         <p>{selected.email}</p>
         <div className="hdl-keys">
-          <button type="button" className="hdl-go hdl-secondary" onClick={() => setRemoving(false)}>取消</button>
-          <button type="button" className="hdl-go" data-in disabled={pending} onClick={() =>
-            void update(current => current.filter(account => accountKey(account) !== accountKey(selected)))}>移除记录</button>
+          <Button type="button" variant="secondary" onPress={() => setRemoving(false)}>取消</Button>
+          <Button type="button" variant="danger" isDisabled={pending} onPress={() =>
+            void update(current => current.filter(account => accountKey(account) !== accountKey(selected)))}>移除记录</Button>
         </div>
       </div> : <div className="hdl-keys">
-        <button type="button" disabled={!selected} className="hdl-go hdl-more" aria-label="移除所选账户记录"
-          onClick={() => { setRemoving(true); setError(""); }}><Trash size={17}/></button>
-        <button type="button" ref={addButton} className="hdl-go" onClick={() => {
+        <Button type="button" isDisabled={!selected} variant="secondary" isIconOnly aria-label="移除所选账户记录"
+          onPress={() => { setRemoving(true); setError(""); }}><Trash size={17}/></Button>
+        <Button type="button" ref={addButton} onPress={() => {
           setAdding(true); setError("");
-        }}><Plus size={15} weight="bold" aria-hidden="true"/>添加账户</button>
+        }}><Plus size={15} weight="bold" aria-hidden="true"/>添加账户</Button>
       </div>}
     </>}
     {error && <p role="alert" className="hdl-error">{error}</p>}
-  </div>;
+  </Card>;
 }

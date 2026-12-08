@@ -1,20 +1,17 @@
 // Adapted from Bencho’s Magnifying dock (MIT). https://bencho.dev/licence
 import { useLayoutEffect, useRef, useState } from "react";
-import { Bookmark, Folder, House, Search, User } from "lucide-react";
+import { ChartColumn, Play, ScrollText, User, type LucideIcon } from "lucide-react";
 
 import brandLogo from "../assets/kicooper-logo-transparent.png";
 
-export type Section = "home" | "search" | "files" | "saved" | "you";
-type Item = { key: Section; label: string; Icon: typeof House };
+export type Section = "start" | "logs" | "usage" | "you";
+type Item = { key: Section; label: string; Icon: LucideIcon };
 
-/* the dock's set; the icon bar (GlassIconBar.tsx) carries the same
-   five: they are the same navigation in two different materials */
 export const DOCK: Item[] = [
-  { key: "home", label: "Home", Icon: House },
-  { key: "search", label: "Search", Icon: Search },
-  { key: "files", label: "Files", Icon: Folder },
-  { key: "saved", label: "Saved", Icon: Bookmark },
-  { key: "you", label: "You", Icon: User },
+  { key: "start", label: "启动", Icon: Play },
+  { key: "logs", label: "日志", Icon: ScrollText },
+  { key: "usage", label: "用量", Icon: ChartColumn },
+  { key: "you", label: "账户", Icon: User },
 ];
 
 /* ══ dock, distance based magnification ═══════════════════
@@ -44,7 +41,6 @@ export function MagnifyingDock({
   lift?: number;
   labels?: boolean;
 }) {
-  const [active, setActive] = useState<Section>(DOCK[0].key);
   const [hover, setHover] = useState<number | null>(null);
   const [focus, setFocus] = useState<number | null>(null);
   const nearest = hover ?? focus;
@@ -151,7 +147,6 @@ export function MagnifyingDock({
             chose.current = true;
             const button = bar.current?.querySelectorAll<HTMLButtonElement>(".gdock-item")[i];
             if (button) {
-              setActive(DOCK[i].key);
               onSelect(DOCK[i].key, button);
             }
           }
@@ -180,11 +175,11 @@ export function MagnifyingDock({
             key={key}
             className="gdock-item"
             aria-label={label}
-            aria-current={active === key ? "true" : undefined}
+            aria-current={expanded === key ? "true" : undefined}
             aria-expanded={expanded === key}
             aria-controls={expanded === key ? "dock-panel" : undefined}
             data-near={d <= 1 ? d : undefined}
-            data-active={active === key}
+            data-active={expanded === key}
             /* Crossing onto a glyph, not hovering one: a sound
                on hover fires on every pixel of a mouse sweep.
                Quiet, floored, and pitched by position so
@@ -194,7 +189,6 @@ export function MagnifyingDock({
             onClick={(e) => {
               /* the lift already chose — see `chose` */
               if (chose.current && e.detail !== 0) return;
-              setActive(key);
               onSelect(key, e.currentTarget);
             }}
             onPointerDown={(e) => e.stopPropagation()}
@@ -209,7 +203,7 @@ export function MagnifyingDock({
             >
               <Icon size={18} strokeWidth={2} />
             </span>
-            <span className="gdock-dot" data-on={active === key} />
+            <span className="gdock-label">{label}</span>
           </button>
         );
       })}

@@ -1,6 +1,15 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod cc_switch;
+mod cli_account;
+mod gateway;
+use gateway::{read_gateway, start_gateway, DesktopGateway};
 use tauri::{Manager, PhysicalPosition, PhysicalSize, WebviewWindow};
+
+#[tauri::command]
+async fn current_cli_account() -> Result<serde_json::Value, String> {
+    cli_account::current().await
+}
 
 #[tauri::command]
 fn drag_dock(window: WebviewWindow) -> Result<(), String> {
@@ -19,7 +28,7 @@ fn position_dock(window: &WebviewWindow, expanded: bool, initial: bool) -> tauri
     };
     let area = monitor.work_area();
     let scale = monitor.scale_factor();
-    let (width, height) = if expanded { (592., 540.) } else { (348., 112.) };
+    let (width, height) = if expanded { (804., 632.) } else { (348., 112.) };
     let size = PhysicalSize::new(
         ((width * scale).round() as u32).min(area.size.width),
         ((height * scale).round() as u32).min(area.size.height),
@@ -42,13 +51,14 @@ fn position_dock(window: &WebviewWindow, expanded: bool, initial: bool) -> tauri
 
 fn main() {
     tauri::Builder::default()
+        .manage(DesktopGateway::default())
         .setup(|app| {
             let window = app.get_webview_window("main").expect("configured dock window");
             position_dock(&window, false, true)?;
             window.show()?;
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![fit_dock, drag_dock])
+        .invoke_handler(tauri::generate_handler![fit_dock, drag_dock, read_gateway, start_gateway, gateway::save_model_mapping, gateway::import_cc_switch, current_cli_account])
         .run(tauri::generate_context!())
         .expect("failed to run Kicooper desktop");
 }

@@ -59,6 +59,10 @@ impl Output {
             bytes: 0,
         }
     }
+    pub fn token_usage(&self) -> (Option<u64>, Option<u64>) {
+        (self.input, self.output)
+    }
+
     fn messages(&self) -> bool {
         self.protocol == Protocol::Messages
     }

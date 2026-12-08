@@ -359,3 +359,115 @@ async fn invalid_requests_never_reach_upstream() {
     assert_eq!(unsupported.json::<Value>().await.unwrap()["type"], "error");
     assert!(gw.received.lock().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn usage_outlives_log_eviction_and_counts_reported_tokens() {
+    let gw = Gateway::start().await;
+    assert_eq!(gw.admin_get("usage").await["requests"], 0);
+    for _ in 0..101 {
+        let response = gw
+            .send("responses", simple("responses", "hello", false))
+            .await;
+        assert_eq!(response.status(), 200);
+    }
+    assert!(
+        gw.send("messages", simple("messages", "broken", true))
+            .await
+            .text()
+            .await
+            .unwrap()
+            .contains("event: error")
+    );
+    let usage = gw.admin_get("usage").await;
+    assert_eq!(
+        usage,
+        json!({
+            "requests":102,"completed":101,"failed":1,"cancelled":0,
+            "input_tokens":1111,"output_tokens":404,"input_reports":101,"output_reports":101
+        })
+    );
+    let logs = gw.admin_get("requests?limit=100").await;
+    let rows = logs["requests"].as_array().unwrap();
+    assert_eq!(rows.len(), 100);
+    assert_eq!(rows[0]["outcome"], "failed");
+    assert!(rows[0]["input_tokens"].is_null());
+    assert!(rows[0]["finished_at_ms"].as_u64().unwrap() > 0);
+    assert_eq!(rows[1]["output_tokens"], 4);
+    let response = gw
+        .client
+        .get(format!("{}/admin/v1/usage", gw.admin))
+        .bearer_auth("downstairs")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 401);
+}
+
+#[tokio::test]
+async fn registered_models_route_both_protocols_and_appear_in_logs() {
+    let gw = Gateway::start().await;
+    let set = |key: &str, alias: &str, target: &str| {
+        gw.client
+            .post(format!("{}/admin/v1/models", gw.admin))
+            .bearer_auth(key)
+            .json(&json!({"alias":alias,"target":target}))
+            .send()
+    };
+    assert_eq!(
+        set("downstairs", "quick", "another-model")
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
+    assert_eq!(set("admin", "demo", "other").await.unwrap().status(), 400);
+    assert_eq!(
+        set("admin", "bad id", "another-model")
+            .await
+            .unwrap()
+            .status(),
+        400
+    );
+    for alias in ["another-model", "quick"] {
+        assert_eq!(
+            set("admin", alias, "another-model").await.unwrap().status(),
+            200
+        );
+    }
+    let models: Value = gw
+        .client
+        .get(format!("{}/v1/models", gw.data))
+        .bearer_auth("downstairs")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(models["data"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        gw.admin_get("status").await["model_mappings"]["quick"],
+        "another-model"
+    );
+    for p in ["responses", "messages"] {
+        let mut req = simple(p, "ok", false);
+        req["model"] = json!("quick");
+        let out: Value = gw
+            .send(p, req)
+            .await
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(out["model"], "quick");
+        let seen = gw.received.lock().unwrap();
+        assert_eq!(
+            seen.last().unwrap()["conversationState"]["currentMessage"]["userInputMessage"]["modelId"],
+            "another-model"
+        );
+    }
+    let logs = gw.admin_get("requests").await;
+    assert_eq!(logs["requests"][0]["upstream_model"], "another-model");
+    assert_eq!(logs["requests"][0]["model"], "quick");
+}

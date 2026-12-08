@@ -31,11 +31,11 @@
 /* dock */
 .gdock {
   display: inline-flex;
-  align-items: flex-end;
-  --dock-slot: 40px;
-  gap: 8px;
-  padding: 7px 14px;
-  border-radius: 22px;
+  align-items: center;
+  --dock-slot: 46px;
+  gap: 3px;
+  padding: 4px 7px;
+  border-radius: 18px;
   /* sideways is the dock's, up and down stays the page's — a
      finger passing over this on the way down the wall is
      scrolling, not picking. See .tick-row. */
@@ -275,11 +275,11 @@
   --fill-on: var(--ink);
   --fill-slab: var(--on-ink);
   --font-ui: var(--ui);
-  --pane: rgba(255, 255, 255, .60);
+  --pane: rgba(253, 255, 251, .97);
   --pane-edge: var(--line);
   --shadow-rgb: 10, 16, 10;
   --try-edge: var(--pane-edge);
-  --g-blur: 2px;
+  --g-blur: 12px;
   --g-sat: 150%;
   --g-bright: 100%;
   --g-edge-hi: .85;
@@ -288,24 +288,31 @@
   --g-spec: .8;
   --g-lift: .16;
   --g-shadow: inset 0 1px 0 rgba(255, 255, 255, var(--g-spec)),
-    0 10px 40px rgba(var(--shadow-rgb), var(--g-lift));
+    0 3px 10px rgba(var(--shadow-rgb), .12), 0 0 0 1px var(--panel-line);
   max-width: 100%;
 }
 .gdock-brand {
-  flex: 0 0 var(--dock-slot);
-  width: var(--dock-slot);
-  height: var(--dock-slot);
-  padding: 2px;
+  flex: 0 0 36px;
+  width: 36px;
+  height: 29px;
+  padding-right: 7px;
+  border-right: 1px solid var(--panel-line);
   object-fit: contain;
   pointer-events: none;
 }
-.gdock-item { flex: 0 0 var(--dock-slot); }
-@media (pointer: coarse) {
-  .gdock { --dock-slot: 44px; gap: 4px; padding: 5px 12px; }
+.gdock-item {
+  flex: 0 0 var(--dock-slot);
+  height: 44px;
+  border-radius: 12px;
+  grid-template-rows: 21px 14px;
+  align-content: center;
+  gap: 1px;
+  opacity: 1;
 }
-@media (max-width: 308px) {
-  .gdock { gap: 2px; padding-inline: 5px; }
-}
+.gdock-item[data-near="1"], .gdock-item[data-near="0"] { opacity: 1; }
+.gdock-item:hover { background: var(--panel-tint); }
+.gdock-item[data-active="true"] { background: var(--panel-selected); color: var(--panel-action-ink); }
+.gdock-label { font-size: 11px; font-weight: 550; line-height: 14px; }
 @media (prefers-reduced-motion: reduce) {
   .gdock .gdock-glyph { transform: none !important; }
   .gdock *, .gdock-tip:not([data-ready]) { transition: none; }
