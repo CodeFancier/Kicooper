@@ -55,8 +55,7 @@
   cursor: pointer;
   transition: opacity 220ms ease;}
 
-/* the magnification lives here, so the dot and the label keep
-   their own size and their own distance from the bar */
+/* Magnify the glyph while keeping the button target stationary. */
 .gdock-glyph {
   display: grid; place-items: center;
   transform-origin: center bottom;
@@ -304,15 +303,11 @@
   flex: 0 0 var(--dock-slot);
   height: 44px;
   border-radius: 12px;
-  grid-template-rows: 21px 14px;
-  align-content: center;
-  gap: 1px;
   opacity: 1;
 }
 .gdock-item[data-near="1"], .gdock-item[data-near="0"] { opacity: 1; }
 .gdock-item:hover { background: var(--panel-tint); }
 .gdock-item[data-active="true"] { background: var(--panel-selected); color: var(--panel-action-ink); }
-.gdock-label { font-size: 11px; font-weight: 550; line-height: 14px; }
 @media (prefers-reduced-motion: reduce) {
   .gdock .gdock-glyph { transform: none !important; }
   .gdock *, .gdock-tip:not([data-ready]) { transition: none; }

@@ -193,17 +193,12 @@ export function MagnifyingDock({
             }}
             onPointerDown={(e) => e.stopPropagation()}
           >
-            {/* the glyph magnifies, not the button. Scaling the
-                whole item dragged the dot and the label along
-                with it — the label ended up 15px further from
-                the bar purely as a side effect of the zoom. */}
             <span
               className="gdock-glyph"
               style={{ transform: `translateY(${-lift * f}px) scale(${scale})` }}
             >
-              <Icon size={18} strokeWidth={2} />
+              <Icon size={22} strokeWidth={2} aria-hidden="true" />
             </span>
-            <span className="gdock-label">{label}</span>
           </button>
         );
       })}
