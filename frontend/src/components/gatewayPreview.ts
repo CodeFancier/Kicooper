@@ -3,7 +3,7 @@ import { isTauri } from "@tauri-apps/api/core";
 export const preview = !isTauri() && new URLSearchParams(location.search).has("demo");
 let running = false;
 const sampleModel = "claude-sonnet";
-const modelMappings: Record<string, string> = { [sampleModel]: sampleModel };
+const modelMappings: Record<string, string> = { [sampleModel]: sampleModel, "claude-haiku": "claude-haiku" };
 export function savePreviewModel(alias: string, target: string) {
   if (alias === sampleModel && target !== sampleModel) throw new Error("默认模型不能重映射");
   modelMappings[alias] = target;
@@ -16,7 +16,16 @@ const samples = [
 
 export function startPreview() { running = true; }
 
-export function previewResource(resource: "status" | "logs" | "usage") {
+export function previewResource(resource: "status" | "logs" | "usage" | "models") {
+  if (resource === "models") return {
+    mappings: { ...modelMappings },
+    details: [
+      { modelId: sampleModel, modelName: "Claude Sonnet", tokenLimits: { maxInputTokens: 200000 },
+        rateMultiplier: 1.3, description: "跨文件重构、代码审查和多步骤调试。" },
+      { modelId: "claude-haiku", modelName: "Claude Haiku", tokenLimits: { maxInputTokens: 200000 },
+        rateMultiplier: 0.4, description: "快速问答、生成测试用例和小范围代码修改。" },
+    ],
+  };
   if (resource === "status") {
     return running ? { state: "ready", data_url: "http://127.0.0.1:8317", active_requests: 0, model: sampleModel, model_mappings: { ...modelMappings } }
       : { state: "stopped", model: sampleModel, port: "8317",

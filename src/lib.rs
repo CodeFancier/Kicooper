@@ -392,6 +392,56 @@ async fn models(State(s): State<Shared>) -> Json<Value> {
     )
 }
 
+// AWS ListAvailableModels uses the service root and the same bearer identity as generation.
+async fn upstream_model_details(s: &Service) -> Option<Vec<Value>> {
+    let mut url = s.upstream.join("/").ok()?;
+    let mut params = vec![("origin", "CLI".to_owned())];
+    if let Some(profile) = &s.profile {
+        params.push(("profileArn", profile.clone()));
+    }
+    let mut details = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    loop {
+        url.query_pairs_mut().clear().extend_pairs(&params);
+        let body: std::collections::BTreeMap<_, _> = params.iter().cloned().collect();
+        let page: Value = s
+            .client
+            .post(url.clone())
+            .bearer_auth(&s.token)
+            .header(
+                "x-amz-target",
+                "AmazonCodeWhispererService.ListAvailableModels",
+            )
+            .header("content-type", "application/x-amz-json-1.0")
+            .json(&body)
+            .send()
+            .await
+            .ok()?
+            .error_for_status()
+            .ok()?
+            .json()
+            .await
+            .ok()?;
+        details.extend(page["models"].as_array()?.iter().cloned());
+        let Some(next) = page["nextToken"].as_str().filter(|s| !s.is_empty()) else {
+            return Some(details);
+        };
+        if !seen.insert(next.to_owned()) || seen.len() >= 100 {
+            return None;
+        }
+        params.retain(|(key, _)| *key != "nextToken");
+        params.push(("nextToken", next.to_owned()));
+    }
+}
+
+async fn model_details(State(s): State<Shared>) -> Json<Value> {
+    let details = tokio::time::timeout(Duration::from_secs(9), upstream_model_details(&s))
+        .await
+        .ok()
+        .flatten();
+    Json(json!({ "mappings": s.catalog.lock().unwrap().entries(), "details": details }))
+}
+
 async fn set_model(State(s): State<Shared>, Json(req): Json<Value>) -> Response {
     let (Some(alias), Some(target)) = (req["alias"].as_str(), req["target"].as_str()) else {
         return (StatusCode::BAD_REQUEST, "请填写模型 ID").into_response();
@@ -551,7 +601,7 @@ pub async fn start(
     let control = Router::new()
         .route("/admin/v1/status", get(status))
         .route("/admin/v1/drain", post(drain))
-        .route("/admin/v1/models", post(set_model))
+        .route("/admin/v1/models", get(model_details).post(set_model))
         .route("/admin/v1/usage", get(usage))
         .route("/admin/v1/requests", get(requests))
         .layer(middleware::from_fn_with_state(

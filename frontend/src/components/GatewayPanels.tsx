@@ -15,7 +15,7 @@ type RequestLog = { requests: RequestRecord[] };
 type Usage = { requests: number; completed: number; failed: number; cancelled: number;
   input_tokens: number; output_tokens: number; input_reports: number; output_reports: number };
 
-function useGateway<T>(resource: "status" | "logs" | "usage") {
+function useGateway<T>(resource: "status" | "logs" | "usage" | "models") {
   const [revision, setRevision] = useState(0);
   const [result, setResult] = useState<{ data?: T; error?: string }>({});
   useEffect(() => {
@@ -32,7 +32,7 @@ function useGateway<T>(resource: "status" | "logs" | "usage") {
       } catch (error) {
         if (current) setResult({ error: String(error) });
       } finally {
-        if (current && !preview) timer = window.setTimeout(read, 3000);
+        if (current && !preview && resource !== "models") timer = window.setTimeout(read, 3000);
       }
     }
     void read();
@@ -250,5 +250,40 @@ export function UsagePanel() {
       </Card.Content>
       <Card.Footer><p className="gateway-foot">上游已报告用量：输入 {data.input_reports} 笔，输出 {data.output_reports} 笔</p></Card.Footer>
     </> : <GatewayFeedback error={error} loading="正在读取用量…" />}
+  </Card>;
+}
+
+type ModelDetail = {
+  modelId: string;
+  modelName?: string;
+  description?: string;
+  tokenLimits?: { maxInputTokens?: number };
+  rateMultiplier?: number;
+  rateUnit?: string;
+};
+type ModelCatalog = { mappings: Record<string, string>; details: ModelDetail[] | null };
+
+export function ModelsPanel() {
+  const { data, error, refresh } = useGateway<ModelCatalog>("models");
+  const details = new Map(data?.details?.map(model => [model.modelId, model]));
+  return <Card className="gateway-card models-card">
+    <header><h2>模型</h2><Button size="sm" isIconOnly variant="ghost" onPress={refresh} aria-label="刷新模型列表">
+      <RefreshCw size={16} />
+    </Button></header>
+    {data ? <>
+      <p className="gateway-note">{preview ? "示例模型与模拟倍率" : "当前网关已配置的模型"} · 额度倍率表示相对消耗，剩余额度以 Kiro 账户为准。</p>
+      {data.details === null && <p role="status">暂时无法读取上游模型资料。</p>}
+      <ul>{Object.entries(data.mappings).map(([alias, target]) => {
+        const model = details.get(target);
+        const limit = model?.tokenLimits?.maxInputTokens;
+        return <li key={alias}>
+          <h3>{model?.modelName || target}</h3>
+          <code>{alias}{alias !== target && <> → {target}</>}</code>
+          <dl><div><dt>上下文（最大输入）</dt><dd>{limit != null ? limit.toLocaleString("zh-CN") + " tokens" : "上游未提供"}</dd></div>
+            <div><dt>Kiro 额度消耗倍率</dt><dd>{model?.rateMultiplier != null ? model.rateMultiplier + "×" : "上游未提供"} {model?.rateUnit}</dd></div></dl>
+          <p>{model?.description || "上游未提供使用场景说明。"}</p>
+        </li>;
+      })}</ul>
+    </> : <GatewayFeedback error={error} loading="正在读取模型列表…" />}
   </Card>;
 }

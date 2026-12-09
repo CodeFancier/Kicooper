@@ -190,6 +190,7 @@ async fn gateway_request(
     let url = format!("http://{addr}/admin/v1/{path}");
     let request = match body {
         Some(data) => client.post(url).json(&data),
+        None if resource == "models" => client.get(url).timeout(Duration::from_secs(12)),
         None => client.get(url),
     };
     let response = match request.bearer_auth(token).send().await {

@@ -38,9 +38,11 @@ curl -N http://127.0.0.1:8317/v1/responses \
 
 ## 悬浮工具栏
 
-![Kicooper 悬浮工具栏交互演示：启动模拟网关，查看请求日志和用量，再切换到账户面板](docs/dock-demo.gif)
+![Kicooper 悬浮工具栏交互演示：启动模拟网关，浏览模型、请求日志和用量，再切换到账户面板](docs/dock-demo.gif)
 
 进入 `frontend` 目录运行 `npm ci` 和 `npm run dev`，打开终端打印的本机地址。`npm run build` 执行类型检查并生成静态文件。
+
+点击层叠图标打开「模型」。桌面端列出网关配置的客户端模型 ID，按映射的上游 ID 匹配模型名称、最大输入 token 数、额度消耗倍率和使用场景。资料来自上游的 `ListAvailableModels`，缺失字段显示「上游未提供」。倍率表示相对消耗，账户的月度额度和余额取决于订阅。在浏览器打开 `/?demo` 可查看模拟数据。[AWS 模型字段定义](https://github.com/aws/amazon-q-developer-cli/blob/15cc8f3cd18c4272925ce1c7053268eedff1ea0a/crates/amzn-codewhisperer-client/src/types/_model.rs) · [Kiro 套餐与额度](https://kiro.dev/pricing/)
 
 ### 设计思路
 

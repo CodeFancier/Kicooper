@@ -58,6 +58,17 @@ impl Gateway {
                 assert_eq!(headers["authorization"],"Bearer upstairs");
                 assert_eq!(headers["content-type"],"application/x-amz-json-1.0");
                 let req:Value=serde_json::from_slice(&body).unwrap();
+                if headers["x-amz-target"] == "AmazonCodeWhispererService.ListAvailableModels" {
+                    assert_eq!(req["origin"], "CLI");
+                    let page = if req["nextToken"].is_null() {
+                        json!({"models": [], "nextToken": "page2"})
+                    } else {
+                        assert_eq!(req["nextToken"], "page2");
+                        json!({"models":[{"modelId":"demo","rateMultiplier":0.4,
+                            "tokenLimits":{"maxInputTokens":200000}}]})
+                    };
+                    return Body::from(page.to_string());
+                }
                 let user=&req["conversationState"]["currentMessage"]["userInputMessage"];
                 let content=user["content"].as_str().unwrap();
                 let mut bytes=match content{
@@ -470,4 +481,17 @@ async fn registered_models_route_both_protocols_and_appear_in_logs() {
     let logs = gw.admin_get("requests").await;
     assert_eq!(logs["requests"][0]["upstream_model"], "another-model");
     assert_eq!(logs["requests"][0]["model"], "quick");
+}
+
+#[tokio::test]
+async fn model_panel_matches_gateway_aliases_with_paginated_metadata() {
+    let gw = Gateway::start().await;
+    let catalog = gw.admin_get("models").await;
+    assert_eq!(catalog["mappings"]["demo"], "demo");
+    assert_eq!(catalog["details"][0]["modelId"], "demo");
+    assert_eq!(catalog["details"][0]["rateMultiplier"], 0.4);
+    assert_eq!(
+        catalog["details"][0]["tokenLimits"]["maxInputTokens"],
+        200000
+    );
 }

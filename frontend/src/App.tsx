@@ -6,12 +6,12 @@ import { X } from "lucide-react";
 import { Huddle } from "./components/Huddle";
 import { DOCK, MagnifyingDock, type Section } from "./components/MagnifyingDock";
 
-import { StartPanel, LogsPanel, UsagePanel } from "./components/GatewayPanels";
+import { StartPanel, ModelsPanel, LogsPanel, UsagePanel } from "./components/GatewayPanels";
 
 import { preview } from "./components/gatewayPreview";
 
 type Panels = Partial<Record<Section, ComponentType>>;
-const defaultPanels: Panels = { start: StartPanel, logs: LogsPanel, usage: UsagePanel, you: Huddle };
+const defaultPanels: Panels = { start: StartPanel, models: ModelsPanel, logs: LogsPanel, usage: UsagePanel, you: Huddle };
 
 function fitWindow(expanded: boolean) {
   return isTauri() ? invoke<void>("fit_dock", { expanded }) : Promise.resolve();
