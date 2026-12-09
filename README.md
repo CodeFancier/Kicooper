@@ -38,6 +38,8 @@ curl -N http://127.0.0.1:8317/v1/responses \
 
 ## 悬浮工具栏
 
+![Kicooper 悬浮工具栏交互演示：启动模拟网关，查看请求日志和用量，再切换到账户面板](docs/dock-demo.gif)
+
 进入 `frontend` 目录运行 `npm ci` 和 `npm run dev`，打开终端打印的本机地址。`npm run build` 执行类型检查并生成静态文件。
 
 ### 设计思路
