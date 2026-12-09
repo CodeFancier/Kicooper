@@ -274,7 +274,7 @@
   --fill-on: var(--ink);
   --fill-slab: var(--on-ink);
   --font-ui: var(--ui);
-  --pane: rgba(253, 255, 251, .97);
+  --pane: var(--glass-dock);
   --pane-edge: var(--line);
   --shadow-rgb: 10, 16, 10;
   --try-edge: var(--pane-edge);
@@ -311,4 +311,10 @@
 @media (prefers-reduced-motion: reduce) {
   .gdock .gdock-glyph { transform: none !important; }
   .gdock *, .gdock-tip:not([data-ready]) { transition: none; }
+}
+
+[data-surface="glass"] .gdock {
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  box-shadow: var(--glass-rim), 0 4px 12px rgba(34,62,49,.16);
 }

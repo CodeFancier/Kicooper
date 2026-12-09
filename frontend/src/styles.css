@@ -109,7 +109,12 @@ button { font: inherit; }
 
 .dock-panel { width: min(740px, calc(100vw - 32px)); border-radius: 22px; box-shadow: 0 7px 22px rgba(23,29,23,.16); }
 .dock-panel:has(.launch), .dock-stage[data-section="you"] .dock-panel, .dock-stage[data-section="usage"] .dock-panel { width: min(520px, calc(100vw - 32px)); }
-.dock-stage[data-web="true"] { background-color: var(--panel-tint); }
+.dock-stage[data-web="true"] {
+  background:
+    radial-gradient(ellipse at 6% 88%, #abc5b1 0%, transparent 54%),
+    radial-gradient(ellipse at 92% 15%, #c2d6e2 0%, transparent 54%),
+    linear-gradient(130deg, #f4f5e6, #dce8e3 56%, #c6d7c6);
+}
 .dock-stage[data-web="true"] .dock-anchor:not([style]) { bottom: clamp(12px, 14vh, 130px); }
 .dock-stage[data-web="true"] .dock-anchor:not([style]) .dock-panel { max-height: calc(100dvh - clamp(12px, 14vh, 130px) - 98px); }
 .preview-label { position: absolute; left: 16px; top: 10px; font-size: 11px; color: #596159; }
@@ -117,3 +122,36 @@ button { font: inherit; }
 .dock-panel .hdl { --accent: var(--panel-action); --accent-foreground: var(--panel-action-ink); --focus: var(--panel-focus); --fill-slab: var(--panel-paper); --fill-on: var(--text); --font-ui: var(--ui); padding: 22px; }
 .hdl-head { margin-bottom: 14px; }
 .dock-panel .hdl-room { flex-wrap: wrap; }
+
+/* The outer surface carries the frost, including behind scrolling panel content. */
+.dock-stage[data-surface="glass"] {
+  --glass-panel: #f5f8f5;
+  --glass-dock: #edf3ed;
+  --glass-blur: none;
+  --glass-rim: inset 0 1px 0 rgba(255,255,255,.95), inset 0 0 0 1px rgba(255,255,255,.6);
+}
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .dock-stage[data-surface="glass"] {
+    --glass-panel: linear-gradient(145deg, rgba(255,255,255,.90), rgba(244,249,246,.78) 60%, rgba(237,246,239,.84));
+    --glass-dock: linear-gradient(150deg, rgba(255,255,255,.89), rgba(233,243,237,.64));
+    --glass-blur: blur(20px) saturate(135%);
+  }
+}
+[data-surface="glass"] .dock-panel {
+  background: var(--glass-panel);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  box-shadow: var(--glass-rim), 0 8px 24px rgba(34,62,49,.16);
+}
+.dock-panel > :is(.gateway-card,.hdl) {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  .dock-stage[data-surface="glass"] {
+    --glass-panel: #f9fbf8;
+    --glass-dock: #f6f9f5;
+    --glass-blur: none;
+  }
+}
