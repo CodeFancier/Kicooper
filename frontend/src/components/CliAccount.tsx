@@ -1,8 +1,7 @@
 import { useEffect, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { command, type Snapshot } from "../proxy/runtime";
 import { RefreshCw, SquareTerminal } from "lucide-react";
 
-type Identity = { provider: string; email: string | null };
 const preference = "kicooper.link-local-cli";
 
 export function CliAccount() {
@@ -11,7 +10,7 @@ export function CliAccount() {
     catch { return false; }
   });
   const [revision, setRevision] = useState(0);
-  const [identity, setIdentity] = useState<Identity>();
+  const [identity, setIdentity] = useState<Snapshot["identity"]>();
   const [error, setError] = useState("");
   const [checking, setChecking] = useState(false);
 
@@ -21,8 +20,12 @@ export function CliAccount() {
     setChecking(true);
     setError("");
     setIdentity(undefined);
-    invoke<Identity>("current_cli_account").then(
-      account => { if (current) setIdentity(account); },
+    command("scan").then(
+      ({identity, notice}) => {
+        if (!current) return;
+        setIdentity(identity);
+        if (!identity) setError(notice || "请先运行 kiro-cli login");
+      },
       cause => { if (current) setError(String(cause)); },
     ).finally(() => { if (current) setChecking(false); });
     return () => { current = false; };

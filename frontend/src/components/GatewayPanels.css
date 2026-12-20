@@ -25,9 +25,7 @@
 .note, .failure { margin-top: 8px; }
 .feedback { min-height: 160px; display: flex; gap: 10px; align-items: center; justify-content: center; }
 .form-grid [role=alert], .failure { color: var(--danger); grid-column: 1 / -1; }
-.spin, .turn { animation: turn .75s linear infinite; }
 .turn { animation: turn .5s var(--ease); }
-@keyframes turn { to { transform: rotate(360deg); } }
 
 .signal {
   position: relative;

@@ -15,7 +15,7 @@ const TRAY_ID: &str = "kiro-proxy";
 #[derive(Default)]
 struct Popup {
     has_tray: bool,
-    legacy: AtomicBool,
+    manual: AtomicBool,
     revision: AtomicU64,
     visible_at_press: AtomicBool,
 }
@@ -34,8 +34,8 @@ impl Popup {
     }
 }
 
-pub(crate) fn legacy(window: &WebviewWindow) -> bool {
-    window.state::<Popup>().legacy.load(SeqCst)
+pub(crate) fn manual(window: &WebviewWindow) -> bool {
+    window.state::<Popup>().manual.load(SeqCst)
 }
 
 // Two opposing arrows, with round line caps. AppKit uses only this alpha mask.
@@ -133,7 +133,7 @@ fn show(window: &WebviewWindow, anchor: Option<Point>) -> tauri::Result<()> {
     if window.is_minimized().unwrap_or(false) {
         window.unminimize()?;
     }
-    if !legacy(window) && position_popup(window, anchor).is_err() {
+    if !manual(window) && position_popup(window, anchor).is_err() {
         // Some compositors do not allow clients to position their own windows.
         let _ = window.center();
     }
@@ -159,7 +159,7 @@ fn hide(window: &WebviewWindow) -> tauri::Result<()> {
 
 fn on_window_event(window: &WebviewWindow, event: &WindowEvent) {
     let popup = window.state::<Popup>();
-    if !popup.has_tray || legacy(window) {
+    if !popup.has_tray || manual(window) {
         return;
     }
     match event {
@@ -283,21 +283,21 @@ pub(crate) fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 #[tauri::command]
-pub(crate) fn set_proxy_view(window: WebviewWindow, legacy: bool) -> Result<(), String> {
+pub(crate) fn set_proxy_view(window: WebviewWindow, manual: bool) -> Result<(), String> {
     let popup = window.state::<Popup>();
     popup.revision.fetch_add(1, SeqCst);
-    let previous = popup.legacy.swap(legacy, SeqCst);
-    let result = if legacy {
+    let previous = popup.manual.swap(manual, SeqCst);
+    let result = if manual {
         crate::position_dock(&window, false, true)
     } else {
         position_popup(&window, tray_anchor(window.app_handle()))
     };
     #[cfg(target_os = "macos")]
     if popup.has_tray && result.is_ok() {
-        let _ = window.set_visible_on_all_workspaces(!legacy);
+        let _ = window.set_visible_on_all_workspaces(!manual);
     }
     result.map_err(|error| {
-        popup.legacy.store(previous, SeqCst);
+        popup.manual.store(previous, SeqCst);
         error.to_string()
     })
 }

@@ -3,8 +3,9 @@
 use crate::{
     ANTHROPIC_VERSION, MESSAGES_PATH, MODELS_PATH, Outcome, RESPONSES_PATH, Turn,
     acp::Session,
+    check_message_headers,
     cli_identity::{self, Identity},
-    deliver, error_response,
+    deliver, error_response, model_list,
     output::Output,
     request::{self, Checked, Protocol},
     validate,
@@ -70,7 +71,7 @@ impl Drop for Proxy {
     }
 }
 
-pub async fn verify_identity(binary: &Path, expected: &Identity) -> Checked<()> {
+async fn verify_identity(binary: &Path, expected: &Identity) -> Checked<()> {
     if !expected.identifiable() {
         return Err("CLI 未提供可核对的身份，请检查网络并重新登录");
     }
@@ -145,9 +146,7 @@ impl Proxy {
     pub fn local_key(&self) -> &str {
         &self.server.key
     }
-    pub fn identity(&self) -> &Identity {
-        &self.server.identity
-    }
+
     pub fn snapshot(&self) -> Value {
         let s = &self.server;
         let stats = s.stats.lock().unwrap();
@@ -195,26 +194,15 @@ async fn authenticate(State(s): State<Shared>, req: Request, next: Next) -> Resp
 }
 
 async fn list(State(s): State<Shared>) -> Json<Value> {
-    let items:Vec<_>=s.models.iter().map(|model|json!({
-        "id":model,"display_name":model,"owned_by":"kiro-cli","type":"model","object":"model",
-        "created":0,"created_at":"1970-01-01T00:00:00Z"
-    })).collect();
-    Json(
-        json!({"data":items,"object":"list","has_more":false,"first_id":s.models.first(),"last_id":s.models.last()}),
-    )
+    model_list(&s.models, "kiro-cli")
 }
 
 async fn messages(State(s): State<Shared>, req: Request) -> Response {
-    let h = req.headers();
-    if !h
-        .get("anthropic-version")
-        .is_some_and(|v| v == ANTHROPIC_VERSION)
-        || h.contains_key("anthropic-beta")
-    {
+    if check_message_headers(req.headers()).is_err() {
         return error_response(
             Protocol::Messages,
             StatusCode::BAD_REQUEST,
-            "expected anthropic-version 2023-06-01 without beta features",
+            &format!("expected anthropic-version {ANTHROPIC_VERSION} without beta features"),
         );
     }
     generate(s, Protocol::Messages, req).await

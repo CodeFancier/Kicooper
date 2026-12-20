@@ -335,7 +335,7 @@ pub(crate) async fn import_cc_switch(
     crate::cc_switch::open(&link)
 }
 
-fn local_client() -> Result<reqwest::Client, String> {
+pub(crate) fn local_client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())

@@ -1,5 +1,5 @@
 mod accounts;
-pub mod acp;
+mod acp;
 mod catalog;
 pub mod cli_identity;
 pub mod cli_proxy;
@@ -13,7 +13,7 @@ use axum::{
     Json, Router,
     body::Body,
     extract::{DefaultBodyLimit, FromRequest, Request, State},
-    http::{StatusCode, header},
+    http::{HeaderMap, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -457,39 +457,37 @@ async fn deliver(
         }
     }
 }
-async fn messages(State(s): State<Shared>, req: Request) -> Response {
-    let h = req.headers();
-    if !h
+
+fn check_message_headers(headers: &HeaderMap) -> Result<(), String> {
+    if !headers
         .get("anthropic-version")
         .is_some_and(|v| v == ANTHROPIC_VERSION)
     {
-        return error_response(
-            Protocol::Messages,
-            StatusCode::BAD_REQUEST,
-            &format!("expected anthropic-version {ANTHROPIC_VERSION}"),
-        );
+        return Err(format!("expected anthropic-version {ANTHROPIC_VERSION}"));
     }
-    if h.contains_key("anthropic-beta") {
-        return error_response(
-            Protocol::Messages,
-            StatusCode::BAD_REQUEST,
-            "beta features are not yet supported",
-        );
+    if headers.contains_key("anthropic-beta") {
+        return Err("beta features are not yet supported".into());
+    }
+    Ok(())
+}
+
+async fn messages(State(s): State<Shared>, req: Request) -> Response {
+    if let Err(message) = check_message_headers(req.headers()) {
+        return error_response(Protocol::Messages, StatusCode::BAD_REQUEST, &message);
     }
     generate(s, Protocol::Messages, req).await
 }
 async fn responses(State(s): State<Shared>, req: Request) -> Response {
     generate(s, Protocol::Responses, req).await
 }
-async fn models(State(s): State<Shared>) -> Json<Value> {
-    let catalog = s.catalog.lock().unwrap();
-    let data: Vec<_> = catalog
-        .entries()
-        .keys()
+
+fn model_list<'a>(ids: impl IntoIterator<Item = &'a String>, owner: &str) -> Json<Value> {
+    let data: Vec<_> = ids
+        .into_iter()
         .map(|id| {
             json!({
                 "id":id,"type":"model","display_name":id,"object":"model","created":0,
-                "created_at":"1970-01-01T00:00:00Z","owned_by":"kiro"
+                "created_at":"1970-01-01T00:00:00Z","owned_by":owner
             })
         })
         .collect();
@@ -497,6 +495,11 @@ async fn models(State(s): State<Shared>) -> Json<Value> {
         json!({"object":"list","first_id":data.first().map(|m| &m["id"]),
         "last_id":data.last().map(|m| &m["id"]),"data":data,"has_more":false}),
     )
+}
+
+async fn models(State(s): State<Shared>) -> Json<Value> {
+    let catalog = s.catalog.lock().unwrap();
+    model_list(catalog.entries().keys(), "kiro")
 }
 
 async fn model_details(State(s): State<Shared>) -> Json<Value> {

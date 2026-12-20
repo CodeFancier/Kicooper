@@ -1,4 +1,5 @@
 //! UI state for the CLI-backed proxy. No upstream credentials enter the WebView.
+use crate::gateway::local_client;
 use kicooper::{
     cli_identity::{self, Identity},
     cli_proxy::Proxy,
@@ -66,11 +67,7 @@ impl Controller {
     async fn check(&mut self) -> Result<(), String> {
         let proxy = self.active.as_ref().ok_or("请先启动 CLI 代理")?;
         let start = Instant::now();
-        let models: Value = reqwest::Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(3))
-            .build()
+        let models: Value = local_client()
             .map_err(|_| "无法创建本机连接")?
             .get(format!("http://{}/v1/models", proxy.addr))
             .bearer_auth(proxy.local_key())
@@ -91,7 +88,7 @@ impl Controller {
 
     fn view(&self) -> Value {
         let identity = self.identity.as_ref();
-        let account = identity.map(|a| json!({"provider":a.provider,"email":a.email}));
+        let account = identity.map(Identity::public_profile);
         let state = if self.binary.is_none() {
             "missing"
         } else if identity.is_none() {
@@ -215,14 +212,10 @@ pub(crate) async fn proxy_text(
             .as_ref()
             .filter(|p| p.running() && controller.revision == revision)
             .ok_or("代理已变化，请重新确认账户")?;
-        reqwest::Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never())
-            .timeout(Duration::from_secs(350))
-            .build()
+        local_client()
             .map_err(|_| "无法连接本机代理")?
             .post(format!("http://{}/v1/responses", proxy.addr))
+            .timeout(Duration::from_secs(350))
             .bearer_auth(proxy.local_key())
             .json(&json!({"model":model,"input":text,"stream":false,"store":false}))
     };

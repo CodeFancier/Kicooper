@@ -186,8 +186,7 @@ impl Session {
             .current_dir(cwd.path())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true);
+            .stderr(Stdio::null());
         #[cfg(unix)]
         command.process_group(0);
         let mut child = command.spawn().map_err(|_| "cannot start Kiro CLI")?;

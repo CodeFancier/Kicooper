@@ -41,7 +41,7 @@
 .gdock-item[data-active=true] { color: #19270f; }
 .dock-selection { position: absolute; inset: 0; z-index: -1; background: var(--pear); border-radius: inherit; }
 .gdock-glyph { transition: transform 245ms cubic-bezier(.2,1.5,.36,1); }
-.dock-close {
+.dock-back {
   position: absolute;
   top: -9px;
   left: -7px;
@@ -56,8 +56,8 @@
   box-shadow: 0 1px 6px #0003;
   opacity: 0;
 }
-.dock-anchor:hover .dock-close, .dock-close:focus-visible { opacity: 1; }
-@media (hover:none) { .dock-close { opacity: 1; } }
+.dock-anchor:hover .dock-back, .dock-back:focus-visible { opacity: 1; }
+@media (hover:none) { .dock-back { opacity: 1; } }
 @media (max-width: 439px) {
   .gdock-item { flex-direction: column; gap: 2px; font-size: .6875rem; line-height: 1.15; }
   .dock-grip { width: 26px; }

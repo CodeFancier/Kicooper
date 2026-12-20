@@ -12,7 +12,7 @@ type Running = {
 };
 export type Snapshot = {
   state: "missing" | "signed_out" | "unknown" | "ready" | "changed" | "running";
-  notice?: string; identity: { email?: string; provider: string } | null;
+  notice?: string | null; identity: { email: string | null; provider: string } | null;
   service: Running | null; revision: string; checked_ms: number | null;
 };
 export type Command = "scan" | "status" | "start" | "stop" | "check";
@@ -35,14 +35,14 @@ function initial(): Snapshot {
 }
 let simulated = initial();
 
-export async function command(action: Command, port: number, revision?: string): Promise<Snapshot> {
+export async function command(action: Command, port?: number, revision?: string): Promise<Snapshot> {
   if (!demo) return invoke("proxy_action", { action, port, revision });
   if (action === "scan") {
     await new Promise(resolve => setTimeout(resolve, 260));
     if (!simulated.identity) simulated = { ...simulated, identity: account, state: "ready" };
   } else if (action === "start") {
     await new Promise(resolve => setTimeout(resolve, 560));
-    simulated = { ...simulated, service: { ...sample(port), recent: [], completed: 0 },
+    simulated = { ...simulated, service: { ...sample(port ?? 8337), recent: [], completed: 0 },
       state: "running", checked_ms: 2, revision: crypto.randomUUID() };
   } else if (action === "stop") {
     simulated = { ...simulated, service: null, state: "ready", checked_ms: null, revision: crypto.randomUUID() };

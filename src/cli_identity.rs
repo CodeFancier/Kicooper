@@ -16,8 +16,8 @@ const MAX_OUTPUT: u64 = 64 * 1024;
 // reports the provider cannot distinguish two users of that provider.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Identity {
-    pub provider: String,
-    pub email: Option<String>,
+    provider: String,
+    email: Option<String>,
     account: Option<String>,
     user: Option<String>,
     profile_id: Option<String>,
@@ -27,6 +27,11 @@ pub struct Identity {
 }
 
 impl Identity {
+    /// The two desktop views share this allowlist. Keep account and profile IDs private.
+    pub fn public_profile(&self) -> Value {
+        serde_json::json!({ "provider": self.provider, "email": self.email })
+    }
+
     pub fn identifiable(&self) -> bool {
         self.email.is_some()
             || self.user.is_some()
@@ -275,6 +280,22 @@ mod tests {
 
     fn identity(json: &str) -> Identity {
         parse(json.as_bytes()).unwrap().unwrap()
+    }
+
+    #[test]
+    fn exposes_only_public_identity_fields() {
+        let account = identity(
+            r#"{"provider":"Google","email":"test@example.org","accountId":"A","profileArn":"arn:example:1","userId":"U"}"#,
+        );
+        assert_eq!(
+            account.public_profile(),
+            serde_json::json!({"email":"test@example.org","provider":"Google"})
+        );
+        let idc = identity(r#"{"accountType":"IamIdentityCenter","userId":"U"}"#);
+        assert_eq!(
+            idc.public_profile(),
+            serde_json::json!({"email":null,"provider":"IAM Identity Center"})
+        );
     }
 
     #[test]
