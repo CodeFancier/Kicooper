@@ -2,45 +2,43 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ComponentType, CSSProperties, PointerEvent } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { X } from "lucide-react";
+import { MotionConfig, useReducedMotion } from "framer-motion";
+import { Pin, PinOff, X } from "lucide-react";
 import { Huddle } from "./components/Huddle";
 import { DOCK, MagnifyingDock, type Section } from "./components/MagnifyingDock";
-
 import { StartPanel, ModelsPanel, LogsPanel, UsagePanel } from "./components/GatewayPanels";
-
 import { preview } from "./components/gatewayPreview";
+import brand from "./assets/kicooper-logo-transparent.png";
 
-type Panels = Partial<Record<Section, ComponentType>>;
-const defaultPanels: Panels = { start: StartPanel, models: ModelsPanel, logs: LogsPanel, usage: UsagePanel, you: Huddle };
+const panels: Record<Section, ComponentType> = {
+  start: StartPanel, models: ModelsPanel, logs: LogsPanel, usage: UsagePanel, you: Huddle,
+};
 
-function fitWindow(expanded: boolean) {
-  return isTauri() ? invoke<void>("fit_dock", { expanded }) : Promise.resolve();
-}
-
-export function App({ panels = defaultPanels }: { panels?: Panels }) {
+export function App() {
   const [opened, setOpened] = useState<Section | null>(preview ? "start" : null);
-  const [previewClosed, setPreviewClosed] = useState(false);
   const [closing, setClosing] = useState(false);
+  const [pinned, setPinned] = useState(false);
   const [origin, setOrigin] = useState(0);
+  const reduced = useReducedMotion();
   const request = useRef(0);
   const anchor = useRef<HTMLButtonElement | null>(null);
   const panel = useRef<HTMLElement>(null);
+  const content = useRef<HTMLDivElement>(null);
   const drag = useRef<{ id: number; x: number; y: number } | null>(null);
   const shell = useRef<HTMLDivElement>(null);
-  const [webPosition, setWebPosition] = useState<{ x: number; bottom: number } | null>(null);
-  const Panel = opened ? panels[opened] : undefined;
+  const [position, setPosition] = useState<{ left: number; bottom: number } | null>(null);
+  const Panel = opened && panels[opened];
 
-  // Keep the supplied button gestures intact. Only exposed glass starts a move.
   function beginDrag(event: PointerEvent<HTMLDivElement>) {
-    if (event.button !== 0 || !event.isPrimary ||
-        !(event.target instanceof Element) || !event.target.matches(".gdock")) return;
+    if (event.button !== 0 || !event.isPrimary || !(event.target instanceof Element) ||
+        !event.target.matches(".gdock, .window-bar")) return;
     event.preventDefault();
     event.stopPropagation();
     if (isTauri()) {
       void invoke("drag_dock");
       return;
     }
-    const rect = event.target.getBoundingClientRect();
+    const rect = event.currentTarget.getBoundingClientRect();
     drag.current = { id: event.pointerId, x: event.clientX - rect.left - rect.width / 2,
       y: event.clientY - rect.bottom };
     event.currentTarget.setPointerCapture(event.pointerId);
@@ -48,103 +46,110 @@ export function App({ panels = defaultPanels }: { panels?: Panels }) {
 
   function moveDrag(event: PointerEvent<HTMLDivElement>) {
     const start = drag.current;
-    const nav = shell.current?.querySelector("nav");
-    if (!start || start.id !== event.pointerId || !nav) return;
-    const half = nav.offsetWidth / 2;
-    setWebPosition({
-      x: Math.max(half, Math.min(window.innerWidth - half, event.clientX - start.x)),
-      bottom: Math.max(0, Math.min(window.innerHeight - nav.offsetHeight,
-        window.innerHeight - event.clientY + start.y)),
-    });
+    if (!start || start.id !== event.pointerId) return;
+    setPosition({ left: event.clientX - start.x, bottom: window.innerHeight - event.clientY + start.y });
   }
 
   function dismiss() {
     request.current++;
     if (opened) setClosing(true);
-    else void fitWindow(false);
-  }
-
-  async function closeView() {
-    if (opened) {
-      dismiss();
-    } else if (isTauri()) {
-      await getCurrentWindow().close();
-    } else {
-      setPreviewClosed(true);
-    }
+    else if (isTauri()) void invoke("fit_dock", { expanded: false });
   }
 
   async function select(key: Section, button: HTMLButtonElement) {
-    if (!panels[key] || (opened === key && !closing)) {
-      dismiss();
-      return;
-    }
+    if (opened === key && !closing) return dismiss();
     const id = ++request.current;
     const rect = button.getBoundingClientRect();
     const dock = button.closest("nav")!.getBoundingClientRect();
-    const offset = rect.left + rect.width / 2 - dock.left - dock.width / 2;
-    await fitWindow(true);
+    if (!opened && isTauri()) await invoke("fit_dock", { expanded: true });
     if (id !== request.current) return;
     anchor.current = button;
-    setOrigin(offset);
+    setOrigin(rect.left + rect.width / 2 - dock.left - dock.width / 2);
     setClosing(false);
     setOpened(key);
   }
 
   useLayoutEffect(() => {
-    if (opened && !closing) panel.current?.focus({ preventScroll: true });
+    if (!opened || closing || !panel.current || !content.current) return;
+    panel.current.focus({ preventScroll: true });
+    content.current.scrollTop = 0;
+    const element = content.current;
+    // Resize the shell without stretching the text during navigation.
+    const resize = () => panel.current?.style.setProperty("--height", element.offsetHeight + "px");
+    resize();
+    const observer = new ResizeObserver(resize);
+    observer.observe(element);
+    return () => observer.disconnect();
   }, [opened, closing]);
 
   useEffect(() => {
     if (!closing) return;
-    const duration = matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 185;
     const timer = window.setTimeout(() => {
       setOpened(null);
       setClosing(false);
-      void fitWindow(false);
+      if (isTauri()) void invoke("fit_dock", { expanded: false });
       anchor.current?.focus({ preventScroll: true });
-    }, duration);
+    }, reduced ? 0 : 155);
     return () => window.clearTimeout(timer);
-  }, [closing]);
+  }, [closing, reduced]);
 
   useEffect(() => {
-    if (!opened) return;
     function onKey(event: KeyboardEvent) {
-      if (event.key === "Escape") setClosing(true);
+      if (event.defaultPrevented || event.isComposing) return;
+      if (event.key === "Escape" && opened) dismiss();
+      if (event.metaKey || event.ctrlKey) {
+        const index = Number(event.key) - 1;
+        const item = DOCK[index];
+        const button = shell.current?.querySelectorAll<HTMLButtonElement>(".gdock-item")[index];
+        if (item && button) {
+          event.preventDefault();
+          void select(item.key, button);
+        }
+      }
     }
-    const close = () => {
-      // Keep the entry form open when the user switches apps to copy an address.
-      if (!panel.current?.querySelector("form")) setClosing(true);
-    };
+    function blur() {
+      if (isTauri() && opened && !pinned && !panel.current?.querySelector("form")) dismiss();
+    }
     window.addEventListener("keydown", onKey);
-    window.addEventListener("blur", close);
+    window.addEventListener("blur", blur);
     return () => {
       window.removeEventListener("keydown", onKey);
-      window.removeEventListener("blur", close);
+      window.removeEventListener("blur", blur);
     };
-  }, [opened]);
+  });
 
-  if (previewClosed) return null;
+  const style = position ? {
+    "--left": position.left + "px", "--bottom": position.bottom + "px",
+  } as CSSProperties : undefined;
 
-  return <main className="dock-stage" data-surface="glass" data-web={!isTauri()} data-section={opened} onPointerDown={event => {
-    if (opened && event.target === event.currentTarget) dismiss();
-  }}>
-    {preview && <span className="preview-label">交互预览 · 模拟数据</span>}
-    <div className="dock-anchor" ref={shell}
-      style={webPosition ? { left: webPosition.x, bottom: webPosition.bottom } : undefined}
-      onPointerDownCapture={beginDrag} onPointerMove={moveDrag}
-      onLostPointerCapture={() => { drag.current = null; }}>
-    {Panel && <section key={opened} id="dock-panel" ref={panel} tabIndex={-1}
-      className="dock-panel" data-closing={closing}
-      aria-label={DOCK.find(item => item.key === opened)?.label}
-      style={{ "--source-x": `${origin}px` } as CSSProperties}>
-      <Panel />
-    </section>}
-    <button type="button" className="dock-close" onClick={closeView}
-      aria-label={opened ? "关闭当前面板" : "关闭工具栏"}>
-      <X size={10} strokeWidth={2.2} aria-hidden="true" />
-    </button>
-    <MagnifyingDock expanded={opened} onSelect={select} labels={false} />
-    </div>
-  </main>;
+  return <MotionConfig reducedMotion="user">
+    <main className="dock-stage" data-web={preview} data-section={opened} onPointerDown={event => {
+      if (opened && !pinned && event.target === event.currentTarget) dismiss();
+    }}>
+      <div ref={shell} className="dock-anchor" style={style}
+        onPointerDownCapture={beginDrag} onPointerMove={moveDrag}
+        onLostPointerCapture={() => { drag.current = null; }}>
+        {Panel && <section id="dock-panel" ref={panel} tabIndex={-1}
+          className="dock-panel" data-closing={closing}
+          aria-label={DOCK.find(item => item.key === opened)?.label}
+          style={{ "--source-x": origin + "px" } as CSSProperties}>
+          <header className="window-bar">
+            <img src={brand} alt="" draggable={false} /><strong>KiCooper</strong>
+            {preview && <span className="preview-label">模拟预览</span>}
+            <div className="window-actions">
+              <button className="icon" aria-label="固定面板" aria-pressed={pinned}
+                title={pinned ? "取消固定" : "切换窗口时保持展开"} onClick={() => setPinned(!pinned)}>
+                {pinned ? <PinOff size={16} /> : <Pin size={16} />}
+              </button>
+              <button className="icon" onClick={dismiss} aria-label="收起面板" title="收起面板 (Esc)"><X size={18} /></button>
+            </div>
+          </header>
+          <div key={opened} className="panel-content" ref={content}><Panel /></div>
+        </section>}
+        {!opened && isTauri() && <button type="button" className="dock-close"
+          onClick={() => getCurrentWindow().close()} aria-label="退出 KiCooper"><X size={12}/></button>}
+        <MagnifyingDock expanded={opened} onSelect={select} />
+      </div>
+    </main>
+  </MotionConfig>;
 }

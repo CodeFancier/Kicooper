@@ -1,157 +1,160 @@
 @import "tailwindcss" source(".");
-@import "@heroui/styles";
 
 :root {
-  color-scheme: only light;
-  --text: #223028;
-  --ui: Inter, -apple-system, "PingFang SC", sans-serif;
-  --mono: ui-monospace, "SFMono-Regular", Consolas, monospace;
-  --panel-paper: #ffffff;
-  --panel-tint: #f4f7f2;
-  --panel-line: #dce3d9;
-  --panel-selected: #e7f4d2;
-  --panel-action: #d5edae;
-  --panel-action-ink: #2c421f;
-  --panel-focus: #55752c;
-  --surface: #fff;
-  --line: rgba(255, 255, 255, .48);
+  color-scheme: light dark;
+  --paper: #fdfdfc;
+  --layer: #f1f2ef;
+  --line: #e1e4dd;
+  --ink: #1c201e;
+  --muted: #61675f;
+  --primary: #202420;
+  --on-primary: #fff;
+  --pear: #c2f76e;
+  --green: #397228;
+  --okay: #69b53d;
+  --tint: #e8f6d8;
+  --danger: #b53828;
+  --ui: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --mono: "SF Mono", ui-monospace, Menlo, Consolas, monospace;
+  --ease: cubic-bezier(.22,.85,.22,1);
   font-family: var(--ui);
-  color: var(--text);
+  color: var(--ink);
   background: transparent;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #1c1e1f;
+    --layer: #282b2b;
+    --line: #383c3b;
+    --ink: #f3f5f1;
+    --muted: #adb4ad;
+    --primary: #c2f76e;
+    --on-primary: #1c201e;
+    --green: #b3eb76;
+    --okay: #99dd67;
+    --tint: #35472d;
+    --danger: #ff9789;
+  }
+}
+@media (prefers-contrast: more) {
+  :root { --muted: var(--ink); --line: var(--ink); }
 }
 * { box-sizing: border-box; }
 html, body, #root { margin: 0; width: 100%; height: 100%; background: transparent; }
-button { font: inherit; }
+body { font: .875rem/1.5 var(--ui); color: var(--ink); }
+button, select, summary { cursor: pointer; font: inherit; }
+button, summary { user-select: none; -webkit-user-select: none; }
+button, select, input { transition: background-color .16s, color .16s, box-shadow .16s, transform .16s; }
+button:disabled { cursor: default; opacity: .58; }
+button:not(:disabled):active { transform: scale(.96); }
+:is(button,input,select,summary):focus-visible { outline: 2px solid var(--green); outline-offset: 2px; }
+code, pre { font-family: var(--mono); }
+svg { flex: none; }
 .dock-stage {
+  --panel-width: min(660px, 100vw - 32px);
+  --dock-width: min(450px, 100vw - 24px);
+  --bar-height: 58px;
+  --dock-offset: 18px;
   height: 100%;
   position: relative;
-  display: flex;
-  align-items: flex-end;
-  justify-content: center;
-  padding: 0 8px 12px;
+  overflow: hidden;
+}
+.dock-stage[data-web="true"] {
+  --dock-offset: max(14px, (100dvh - 506px) / 2);
+  background:
+    radial-gradient(ellipse 69% 89% at 94% 88%, #b0c2bc, transparent 85%),
+    radial-gradient(ellipse 57% 90% at 0% 5%, #f1f3d8, transparent 86%),
+    linear-gradient(135deg, #d5ddca, #e7ebe5 47%, #d9e1e4);
+}
+@media (prefers-color-scheme: dark) {
+  .dock-stage[data-web="true"] {
+    background: radial-gradient(ellipse at 25% 22%, #424940, transparent 70%),
+      linear-gradient(135deg, #181d1d, #242c30);
+  }
 }
 .dock-anchor {
+  --edge: calc(var(--dock-width) / 2 + 9px);
+  --height-limit: calc(100dvh - var(--bar-height) - 24px);
   position: absolute;
-  left: 50%;
-  bottom: 12px;
+  left: clamp(var(--edge), var(--left, 50%), 100vw - var(--edge));
+  bottom: clamp(8px, var(--bottom, var(--dock-offset)), var(--height-limit));
   transform: translateX(-50%);
-  display: flex;
-  justify-content: center;
-  width: max-content;
-  max-width: 100%;
   user-select: none;
+  -webkit-user-select: none;
 }
-/* A 16px glass button inside a 24px target, clear of the first dock icon. */
-.dock-close {
-  position: absolute;
-  z-index: 4;
-  left: -2px;
-  top: -4px;
-  width: 24px;
-  height: 24px;
-  padding: 0;
-  border: 0;
-  border-radius: 50%;
-  background: transparent;
-  color: var(--text);
-  display: grid;
-  place-items: center;
-  cursor: pointer;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 120ms ease;
-}
-.dock-close::before {
-  content: "";
-  position: absolute;
-  inset: 4px;
-  border-radius: inherit;
-  background: var(--surface);
-  box-shadow: 0 0 0 1px rgba(32,35,50,.18), 0 1px 3px rgba(32,35,50,.16);
-}
-.dock-close svg { position: relative; }
-.dock-anchor:hover > .dock-close, .dock-close:focus-visible {
-  opacity: 1;
-  pointer-events: auto;
-}
-.dock-close:focus-visible { outline: 2px solid currentColor; }
-@media (hover: none) {
-  .dock-close { opacity: 1; pointer-events: auto; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .dock-close { transition: none; }
+.dock-stage[data-section] .dock-anchor {
+  --edge: calc(var(--panel-width) / 2 + 12px);
+  --height-limit: max(8px, 100dvh - 600px);
 }
 .dock-panel {
-  user-select: text;
+  --bar: 60px;
+  --gutter: 26px;
+  --available: min(520px, 100dvh - var(--bar-height) - 38px - clamp(8px, var(--bottom, var(--dock-offset)), var(--height-limit)));
   position: absolute;
-  bottom: calc(100% + 16px);
-  width: min(540px, calc(100vw - 32px));
-  max-height: calc(100vh - 116px);
-  overflow: auto;
+  left: 50%;
+  bottom: calc(100% + 14px);
+  width: var(--panel-width);
+  height: calc(var(--height, 0px) + var(--bar));
+  margin-left: calc(var(--panel-width) / -2);
+  overflow: hidden;
   isolation: isolate;
   outline: none;
-  transform-origin: calc(50% + var(--source-x)) calc(100% + 50px);
-  animation: emerge 330ms cubic-bezier(.2,.82,.22,1) both;
+  background: var(--paper);
+  color: var(--ink);
+  border-radius: 26px;
+  box-shadow: 0 0 0 1px #1723180b, 0 3px 8px #19241c0a, 0 18px 32px -10px #17231934;
+  transform-origin: calc(50% + var(--source-x)) calc(100% + 36px);
+  animation: unfold .34s var(--ease) both;
+  transition: height .27s var(--ease);
 }
-.dock-panel[data-closing="true"] { animation: fold 180ms ease-in both; pointer-events: none; }
-@keyframes emerge {
-  from { opacity: 0; transform: scale(.09,.04) translateY(16px); border-radius: 30px; }
-  65% { opacity: 1; transform: scale(.98,1.02); }
+.dock-panel[data-closing="true"] { animation: fold .15s ease-in both; pointer-events: none; }
+.window-bar, .window-actions { display: flex; align-items: center; }
+.window-bar {
+  height: var(--bar);
+  padding: 0 18px 0 var(--gutter);
+  gap: 9px;
+  cursor: grab;
+  touch-action: none;
+}
+.window-bar:active { cursor: grabbing; }
+.window-bar > :not(.window-actions) { pointer-events: none; }
+.window-bar img { width: 30px; height: 30px; object-fit: contain; }
+.window-bar strong { font-size: 1.125rem; letter-spacing: -.04em; font-weight: 680; }
+.preview-label { font-size: .72rem; color: var(--muted); border-left: 1px solid var(--line); padding-left: 10px; }
+.window-actions { margin-left: auto; gap: 4px; }
+.panel-content {
+  user-select: text;
+  -webkit-user-select: text;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scroll-behavior: smooth;
+  max-height: max(70px, var(--available) - var(--bar));
+  padding: 0 var(--gutter) 25px;
+  animation: appear .25s var(--ease) both;
+  scrollbar-width: thin;
+}
+button.icon {
+  display: inline-grid;
+  place-items: center;
+  color: var(--muted);
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border-radius: 10px;
+}
+.icon:hover, .icon[aria-pressed=true] { background: var(--layer); color: var(--ink); }
+@keyframes unfold {
+  from { opacity: 0; transform: translateY(12px) scale(.82); }
+  65% { opacity: 1; transform: translateY(-2px) scale(1.005); }
   to { opacity: 1; transform: none; }
 }
-@keyframes fold {
-  from { opacity: 1; transform: none; }
-  to { opacity: 0; transform: scale(.09,.04) translateY(16px); }
+@keyframes fold { to { opacity: 0; transform: translateY(8px) scale(.88); } }
+@keyframes appear { from { opacity: 0; transform: translateY(7px); } to { opacity: 1; transform: none; } }
+@media (max-width: 550px) {
+  .dock-stage { --panel-width: calc(100vw - 20px); }
+  .dock-panel { --gutter: 17px; border-radius: 20px; }
+  .dock-stage[data-section] .dock-anchor { --edge: 50%; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .dock-panel, .dock-panel[data-closing="true"] { animation: none; }
-}
-
-.dock-panel { width: min(740px, calc(100vw - 32px)); border-radius: 22px; box-shadow: 0 7px 22px rgba(23,29,23,.16); }
-.dock-panel:has(.launch), .dock-stage[data-section="you"] .dock-panel, .dock-stage[data-section="usage"] .dock-panel { width: min(520px, calc(100vw - 32px)); }
-.dock-stage[data-web="true"] {
-  background:
-    radial-gradient(ellipse at 6% 88%, #abc5b1 0%, transparent 54%),
-    radial-gradient(ellipse at 92% 15%, #c2d6e2 0%, transparent 54%),
-    linear-gradient(130deg, #f4f5e6, #dce8e3 56%, #c6d7c6);
-}
-.dock-stage[data-web="true"] .dock-anchor:not([style]) { bottom: clamp(12px, 14vh, 130px); }
-.dock-stage[data-web="true"] .dock-anchor:not([style]) .dock-panel { max-height: calc(100dvh - clamp(12px, 14vh, 130px) - 98px); }
-.preview-label { position: absolute; left: 16px; top: 10px; font-size: 11px; color: #596159; }
-.dock-panel :is(button,input,select):focus-visible { outline: 2px solid var(--panel-focus); outline-offset: 2px; }
-.dock-panel .hdl { --accent: var(--panel-action); --accent-foreground: var(--panel-action-ink); --focus: var(--panel-focus); --fill-slab: var(--panel-paper); --fill-on: var(--text); --font-ui: var(--ui); padding: 22px; }
-.hdl-head { margin-bottom: 14px; }
-.dock-panel .hdl-room { flex-wrap: wrap; }
-
-/* The outer surface carries the frost, including behind scrolling panel content. */
-.dock-stage[data-surface="glass"] {
-  --glass-panel: #f5f8f5;
-  --glass-dock: #edf3ed;
-  --glass-blur: none;
-  --glass-rim: inset 0 1px 0 rgba(255,255,255,.95), inset 0 0 0 1px rgba(255,255,255,.6);
-}
-@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-  .dock-stage[data-surface="glass"] {
-    --glass-panel: linear-gradient(145deg, rgba(255,255,255,.90), rgba(244,249,246,.78) 60%, rgba(237,246,239,.84));
-    --glass-dock: linear-gradient(150deg, rgba(255,255,255,.89), rgba(233,243,237,.64));
-    --glass-blur: blur(20px) saturate(135%);
-  }
-}
-[data-surface="glass"] .dock-panel {
-  background: var(--glass-panel);
-  -webkit-backdrop-filter: var(--glass-blur);
-  backdrop-filter: var(--glass-blur);
-  box-shadow: var(--glass-rim), 0 8px 24px rgba(34,62,49,.16);
-}
-.dock-panel > :is(.gateway-card,.hdl) {
-  background: transparent;
-  border-color: transparent;
-  box-shadow: none;
-}
-@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
-  .dock-stage[data-surface="glass"] {
-    --glass-panel: #f9fbf8;
-    --glass-dock: #f6f9f5;
-    --glass-blur: none;
-  }
+  *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
 }

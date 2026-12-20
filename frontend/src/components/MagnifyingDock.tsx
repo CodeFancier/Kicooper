@@ -1,6 +1,7 @@
 // Adapted from Bencho’s Magnifying dock (MIT). https://bencho.dev/licence
-import { useLayoutEffect, useRef, useState } from "react";
-import { ChartColumn, Layers3, Play, ScrollText, User, type LucideIcon } from "lucide-react";
+import { useRef, useState } from "react";
+import { ChartNoAxesColumn, Layers3, Radio, Logs, UserRound, GripVertical, type LucideIcon } from "lucide-react";
+import { motion } from "framer-motion";
 
 import brandLogo from "../assets/kicooper-logo-transparent.png";
 
@@ -8,11 +9,11 @@ export type Section = "start" | "models" | "logs" | "usage" | "you";
 type Item = { key: Section; label: string; Icon: LucideIcon };
 
 export const DOCK: Item[] = [
-  { key: "start", label: "启动", Icon: Play },
+  { key: "start", label: "网关", Icon: Radio },
   { key: "models", label: "模型", Icon: Layers3 },
-  { key: "logs", label: "日志", Icon: ScrollText },
-  { key: "usage", label: "用量", Icon: ChartColumn },
-  { key: "you", label: "账户", Icon: User },
+  { key: "logs", label: "日志", Icon: Logs },
+  { key: "usage", label: "用量", Icon: ChartNoAxesColumn },
+  { key: "you", label: "账户", Icon: UserRound },
 ];
 
 /* ══ dock, distance based magnification ═══════════════════
@@ -23,7 +24,7 @@ export const DOCK: Item[] = [
 export function MagnifyingDock({
   expanded, onSelect,
   /* what the glyph under the cursor grows to */
-  magnify = 1.32,
+  magnify = 1.14,
   /* how many neighbours either side feel it. This is the knob
      that decides whether the dock reads as a row of buttons
      that happen to grow or as a sheet being pushed up from
@@ -31,16 +32,13 @@ export function MagnifyingDock({
      magnification rescues it. */
   spread = 2,
   /* how far the nearest glyph rises out of the bar */
-  lift = 7,
-  /* the name that appears over whatever is under the cursor */
-  labels = true,
+  lift = 2,
 }: {
   expanded: Section | null;
   onSelect: (key: Section, button: HTMLButtonElement) => void;
   magnify?: number;
   spread?: number;
   lift?: number;
-  labels?: boolean;
 }) {
   const [hover, setHover] = useState<number | null>(null);
   const [focus, setFocus] = useState<number | null>(null);
@@ -158,7 +156,9 @@ export function MagnifyingDock({
       onPointerCancelCapture={() => { down.current = false; to(null); }}
       onPointerLeave={() => { if (!down.current) to(null); }}
     >
-      <img className="gdock-brand" src={brandLogo} alt="Kicooper" draggable={false} />
+      <span className="dock-grip">
+        {expanded ? <GripVertical size={17} /> : <img src={brandLogo} alt="KiCooper" draggable={false} />}
+      </span>
       {DOCK.map(({ key, label, Icon }, i) => {
         const d = nearest === null ? 99 : Math.abs(i - nearest);
         /* A raised cosine over the reach, rather than the three
@@ -176,6 +176,7 @@ export function MagnifyingDock({
             key={key}
             className="gdock-item"
             aria-label={label}
+            aria-keyshortcuts={"Meta+" + (i + 1) + " Control+" + (i + 1)}
             aria-current={expanded === key ? "true" : undefined}
             aria-expanded={expanded === key}
             aria-controls={expanded === key ? "dock-panel" : undefined}
@@ -194,65 +195,18 @@ export function MagnifyingDock({
             }}
             onPointerDown={(e) => e.stopPropagation()}
           >
+            {expanded === key && <motion.span className="dock-selection" layoutId="dock-selection"
+              transition={{ type: "spring", stiffness: 520, damping: 37 }} />}
             <span
               className="gdock-glyph"
               style={{ transform: `translateY(${-lift * f}px) scale(${scale})` }}
             >
-              <Icon size={22} strokeWidth={2} aria-hidden="true" />
+              <Icon size={18} strokeWidth={1.9} aria-hidden="true" />
             </span>
+            <span className="dock-label">{label}</span>
           </button>
         );
       })}
-      {labels && <DockTip bar={bar} at={nearest} />}
     </nav>
-  );
-}
-
-/* ── ONE TIP THAT TRAVELS ─────────────────────────────────
-   After the avatar tooltip in transitions.dev's share dialog: not a
-   label per icon blinking on and off, but one pill that slides
-   along to whichever icon is under the pointer and changes width to
-   fit the new word as it goes, both on one short curve. It keeps the
-   last word while it fades, so leaving the dock does not empty it
-   mid-fade. Its place is read off the item it sits over, centre to
-   centre, since a magnified dock does not lay out evenly. */
-function DockTip({ bar, at }: { bar: React.RefObject<HTMLElement | null>; at: number | null }) {
-  const [last, setLast] = useState(0);
-  const [place, setPlace] = useState<{ x: number; w: number } | null>(null);
-  const word = useRef<HTMLSpanElement>(null);
-  /* the first placing must not slide in from the bar's left edge:
-     until it has been placed once it moves without a transition */
-  const [ready, setReady] = useState(false);
-  if (at !== null && at !== last) setLast(at);
-
-  useLayoutEffect(() => {
-    const nav = bar.current;
-    const item = nav?.querySelectorAll<HTMLElement>(".gdock-item")[last];
-    const text = word.current;
-    if (!nav || !item || !text) return;
-    /* offsetLeft is layout, so the glyph's own scale does not skew it */
-    const w = Math.ceil(text.scrollWidth) + 24;
-    const position = () => setPlace({ x: item.offsetLeft + item.offsetWidth / 2 - w / 2, w });
-    position();
-    const observer = new ResizeObserver(position);
-    observer.observe(nav);
-    return () => observer.disconnect();
-  }, [last, bar]);
-  useLayoutEffect(() => {
-    if (!place || ready) return;
-    const id = requestAnimationFrame(() => setReady(true));
-    return () => cancelAnimationFrame(id);
-  }, [place, ready]);
-
-  return (
-    <span
-      className="gdock-tip"
-      aria-hidden="true"
-      data-on={at !== null && !!place}
-      data-ready={ready || undefined}
-      style={place ? { width: place.w, transform: `translateX(${place.x}px)` } : undefined}
-    >
-      <span ref={word}>{DOCK[last].label}</span>
-    </span>
   );
 }

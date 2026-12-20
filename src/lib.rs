@@ -1,4 +1,5 @@
 mod catalog;
+mod discovery;
 mod output;
 mod request;
 mod upstream;
@@ -32,6 +33,11 @@ use tokio::{
     sync::{OwnedSemaphorePermit, Semaphore, watch},
 };
 use uuid::Uuid;
+
+const MESSAGES_PATH: &str = "/v1/messages";
+const RESPONSES_PATH: &str = "/v1/responses";
+const MODELS_PATH: &str = "/v1/models";
+const ANTHROPIC_VERSION: &str = "2023-06-01";
 
 struct Service {
     client: reqwest::Client,
@@ -134,7 +140,7 @@ async fn authenticate(
         .or(api_key)
         .is_some_and(|s| bool::from(s.as_bytes().ct_eq(key.as_bytes())))
     {
-        let protocol = if req.uri().path() == "/v1/messages" {
+        let protocol = if req.uri().path() == MESSAGES_PATH {
             Protocol::Messages
         } else {
             Protocol::Responses
@@ -354,12 +360,12 @@ async fn messages(State(s): State<Shared>, req: Request) -> Response {
     let h = req.headers();
     if !h
         .get("anthropic-version")
-        .is_some_and(|v| v == "2023-06-01")
+        .is_some_and(|v| v == ANTHROPIC_VERSION)
     {
         return error_response(
             Protocol::Messages,
             StatusCode::BAD_REQUEST,
-            "expected anthropic-version 2023-06-01",
+            &format!("expected anthropic-version {ANTHROPIC_VERSION}"),
         );
     }
     if h.contains_key("anthropic-beta") {
@@ -392,50 +398,10 @@ async fn models(State(s): State<Shared>) -> Json<Value> {
     )
 }
 
-// AWS ListAvailableModels uses the service root and the same bearer identity as generation.
-async fn upstream_model_details(s: &Service) -> Option<Vec<Value>> {
-    let mut url = s.upstream.join("/").ok()?;
-    let mut params = vec![("origin", "CLI".to_owned())];
-    if let Some(profile) = &s.profile {
-        params.push(("profileArn", profile.clone()));
-    }
-    let mut details = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    loop {
-        url.query_pairs_mut().clear().extend_pairs(&params);
-        let body: std::collections::BTreeMap<_, _> = params.iter().cloned().collect();
-        let page: Value = s
-            .client
-            .post(url.clone())
-            .bearer_auth(&s.token)
-            .header(
-                "x-amz-target",
-                "AmazonCodeWhispererService.ListAvailableModels",
-            )
-            .header("content-type", "application/x-amz-json-1.0")
-            .json(&body)
-            .send()
-            .await
-            .ok()?
-            .error_for_status()
-            .ok()?
-            .json()
-            .await
-            .ok()?;
-        details.extend(page["models"].as_array()?.iter().cloned());
-        let Some(next) = page["nextToken"].as_str().filter(|s| !s.is_empty()) else {
-            return Some(details);
-        };
-        if !seen.insert(next.to_owned()) || seen.len() >= 100 {
-            return None;
-        }
-        params.retain(|(key, _)| *key != "nextToken");
-        params.push(("nextToken", next.to_owned()));
-    }
-}
-
 async fn model_details(State(s): State<Shared>) -> Json<Value> {
-    let details = tokio::time::timeout(Duration::from_secs(9), upstream_model_details(&s))
+    let request =
+        catalog::upstream_model_details(&s.client, &s.upstream, &s.token, s.profile.as_deref());
+    let details = tokio::time::timeout(Duration::from_secs(9), request)
         .await
         .ok()
         .flatten();
@@ -517,6 +483,7 @@ impl GatewayConfig {
 
 pub struct RunningGateway {
     pub admin_addr: SocketAddr,
+    pub instance_id: String,
     pub task: tokio::task::JoinHandle<Result<(), GatewayError>>,
 }
 
@@ -589,15 +556,16 @@ pub async fn start(
         drain: signal,
     });
     let data = Router::new()
-        .route("/v1/messages", post(messages))
-        .route("/v1/responses", post(responses))
-        .route("/v1/models", get(models))
+        .route(MESSAGES_PATH, post(messages))
+        .route(RESPONSES_PATH, post(responses))
+        .route(MODELS_PATH, get(models))
         .layer(DefaultBodyLimit::max(4 * 1024 * 1024))
         .layer(middleware::from_fn_with_state(
             (Arc::<str>::from(api), false),
             authenticate,
         ))
-        .with_state(s.clone());
+        .with_state(s.clone())
+        .merge(discovery::router(addr));
     let control = Router::new()
         .route("/admin/v1/status", get(status))
         .route("/admin/v1/drain", post(drain))
@@ -610,6 +578,7 @@ pub async fn start(
         ))
         .with_state(s.clone());
     let admin_addr = admin_listener.local_addr()?;
+    let instance_id = s.instance.clone();
     eprintln!("data={addr} admin={admin_addr}");
     let task = tokio::spawn(async move {
         let (shutdown, stop) = watch::channel(false);
@@ -636,5 +605,9 @@ pub async fn start(
         tokio::select! {result=servers=>{result?;},_=tokio::time::sleep_until(deadline)=>{}}
         Ok(())
     });
-    Ok(RunningGateway { admin_addr, task })
+    Ok(RunningGateway {
+        admin_addr,
+        instance_id,
+        task,
+    })
 }

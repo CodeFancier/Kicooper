@@ -28,7 +28,7 @@ fn position_dock(window: &WebviewWindow, expanded: bool, initial: bool) -> tauri
     };
     let area = monitor.work_area();
     let scale = monitor.scale_factor();
-    let (width, height) = if expanded { (804., 632.) } else { (348., 112.) };
+    let (width, height) = if expanded { (732., 642.) } else { (504., 108.) };
     let size = PhysicalSize::new(
         ((width * scale).round() as u32).min(area.size.width),
         ((height * scale).round() as u32).min(area.size.height),
@@ -58,7 +58,16 @@ fn main() {
             window.show()?;
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![fit_dock, drag_dock, read_gateway, start_gateway, gateway::save_model_mapping, gateway::import_cc_switch, current_cli_account])
+        .invoke_handler(tauri::generate_handler![
+            fit_dock,
+            drag_dock,
+            read_gateway,
+            start_gateway,
+            gateway::stop_gateway,
+            gateway::save_model_mapping,
+            gateway::import_cc_switch,
+            current_cli_account
+        ])
         .run(tauri::generate_context!())
         .expect("failed to run Kicooper desktop");
 }

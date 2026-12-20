@@ -98,6 +98,7 @@ impl Gateway {
             .env("KICOOPER_PORT", "0")
             .env("KICOOPER_ADMIN_PORT", "0")
             .env("KICOOPER_MODEL", "demo")
+            .env_remove("KICOOPER_MODELS_FILE")
             .env("KICOOPER_API_KEY", "downstairs")
             .env("KICOOPER_ADMIN_TOKEN", "admin")
             .env("KICOOPER_MAX_CONCURRENCY", "1")
@@ -412,6 +413,70 @@ async fn usage_outlives_log_eviction_and_counts_reported_tokens() {
         .await
         .unwrap();
     assert_eq!(response.status(), 401);
+}
+
+#[tokio::test]
+async fn discovery_uses_the_bound_data_address_and_keeps_model_access_private() {
+    let gw = Gateway::start().await;
+    let discover = |path: &str| {
+        gw.client
+            .get(format!("{}{path}", gw.data))
+            .header("host", "forged.example")
+            .header("x-forwarded-host", "forged.example")
+            .header("x-forwarded-proto", "https")
+            .send()
+    };
+    let guide = discover("/llms.txt").await.unwrap();
+    assert_eq!(guide.status(), 200);
+    assert_eq!(guide.headers()["content-type"], "text/plain; charset=utf-8");
+    assert_eq!(guide.headers()["cache-control"], "no-cache");
+    let text = guide.text().await.unwrap();
+    assert!(text.contains(&gw.data));
+    assert!(text.contains("anthropic-version: 2023-06-01"));
+    assert!(text.contains("store"));
+
+    let card = discover("/.well-known/agent.json").await.unwrap();
+    assert_eq!(card.status(), 200);
+    assert_eq!(card.headers()["content-type"], "application/json");
+    assert_eq!(card.headers()["cache-control"], "no-cache");
+    let body = card.text().await.unwrap();
+    for private in [
+        "forged.example",
+        "demo",
+        "upstairs",
+        "downstairs",
+        "admin",
+        &gw.admin,
+    ] {
+        assert!(!body.contains(private) && !text.contains(private));
+    }
+    let doc: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(doc["base_url"], gw.data);
+    assert_eq!(doc["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(doc["docs"]["llms_txt"], format!("{}/llms.txt", gw.data));
+    assert_eq!(
+        doc["capabilities"]["models_url"],
+        format!("{}/v1/models", gw.data)
+    );
+    assert_eq!(
+        doc["capabilities"]["authenticated_endpoints"],
+        json!(["/v1/models", "/v1/responses", "/v1/messages"])
+    );
+    for (method, path) in [
+        ("GET", "/v1/models"),
+        ("POST", "/v1/responses"),
+        ("POST", "/v1/messages"),
+    ] {
+        assert!(text.contains(&format!("{method} {path}")));
+        let response = gw
+            .client
+            .request(method.parse().unwrap(), format!("{}{path}", gw.data))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 401);
+    }
+    assert!(gw.received.lock().unwrap().is_empty());
 }
 
 #[tokio::test]

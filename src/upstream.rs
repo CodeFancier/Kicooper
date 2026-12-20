@@ -14,11 +14,71 @@ pub enum Event {
     },
     Metadata {
         reason: Option<String>,
-        input: Option<u64>,
-        output: Option<u64>,
+        usage: TokenUsage,
     },
     Auxiliary,
 }
+
+#[derive(Default)]
+pub struct TokenUsage {
+    input: Option<u64>,
+    uncached: Option<u64>,
+    pub output: Option<u64>,
+    pub cache_read: Option<u64>,
+    pub cache_write: Option<u64>,
+}
+
+impl TokenUsage {
+    fn parse(body: &Value) -> Self {
+        let usage = body
+            .get("tokenUsage")
+            .filter(|v| v.is_object())
+            .or_else(|| body.get("usage").filter(|v| v.is_object()))
+            .unwrap_or(body);
+        let count = |names: &[&str]| names.iter().find_map(|name| usage[*name].as_u64());
+        Self {
+            input: count(&["inputTokens", "input_tokens"]),
+            uncached: count(&["uncachedInputTokens", "uncached_input_tokens"]),
+            output: count(&["outputTokens", "output_tokens"]),
+            cache_read: count(&["cacheReadInputTokens", "cache_read_input_tokens"]),
+            cache_write: count(&[
+                "cacheWriteInputTokens",
+                "cacheCreationInputTokens",
+                "cache_write_input_tokens",
+                "cache_creation_input_tokens",
+            ]),
+        }
+    }
+
+    // Each counter is a snapshot. A later frame may omit any of the counters.
+    pub fn merge(&mut self, next: Self) {
+        self.input = next.input.or(self.input);
+        self.uncached = next.uncached.or(self.uncached);
+        self.output = next.output.or(self.output);
+        self.cache_read = next.cache_read.or(self.cache_read);
+        self.cache_write = next.cache_write.or(self.cache_write);
+    }
+
+    fn cache_tokens(&self) -> u64 {
+        self.cache_read
+            .unwrap_or(0)
+            .saturating_add(self.cache_write.unwrap_or(0))
+    }
+
+    pub fn total_input(&self) -> Option<u64> {
+        self.uncached
+            .map(|count| count.saturating_add(self.cache_tokens()))
+            .or(self.input)
+    }
+
+    pub fn uncached_input(&self) -> Option<u64> {
+        self.uncached.or_else(|| {
+            self.input
+                .map(|count| count.saturating_sub(self.cache_tokens()))
+        })
+    }
+}
+
 const MAX_FRAME: usize = 1024 * 1024;
 
 fn decode(bytes: Bytes) -> Checked<Event> {
@@ -36,7 +96,11 @@ fn decode(bytes: Bytes) -> Checked<Event> {
     }
     let kind = header(":event-type").ok_or("upstream event has no type")?;
     let body: Value = serde_json::from_slice(msg.payload()).map_err(|_| "invalid upstream JSON")?;
-    let body = body.get(kind).unwrap_or(&body);
+    parse_event(kind, &body)
+}
+
+fn parse_event(kind: &str, body: &Value) -> Checked<Event> {
+    let body = body.get(kind).unwrap_or(body);
     let field = |k: &str| {
         body.get(k)
             .map(|v| v.as_str().map(str::to_owned).ok_or("invalid event field"))
@@ -54,15 +118,22 @@ fn decode(bytes: Bytes) -> Checked<Event> {
                 .transpose()?
                 .unwrap_or(false),
         }),
-        "messageMetadataEvent" | "messageStopEvent" => {
-            let usage = &body["tokenUsage"];
+        "messageMetadataEvent" | "messageStopEvent" | "contextUsageEvent" => {
+            let reason = if body.get("stopReason").is_some() {
+                field("stopReason")?
+            } else {
+                field("stop_reason")?
+            };
             Ok(Event::Metadata {
-                reason: field("stopReason")?,
-                input: usage["inputTokens"].as_u64(),
-                output: usage["outputTokens"].as_u64(),
+                reason,
+                usage: TokenUsage::parse(body),
             })
         }
-        "contextUsageEvent" | "meteringEvent" | "followupPromptEvent" => Ok(Event::Auxiliary),
+        "meteringEvent" => Ok(Event::Metadata {
+            reason: None,
+            usage: TokenUsage::parse(body),
+        }),
+        "followupPromptEvent" => Ok(Event::Auxiliary),
         _ => Err("unsupported upstream event"),
     }
 }
@@ -87,5 +158,90 @@ pub fn events(response: reqwest::Response) -> impl Stream<Item = Checked<Event>>
             }
         }
         if !buf.is_empty() {Err("truncated upstream frame")?;}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{output::Output, request::Protocol};
+    use serde_json::json;
+
+    #[test]
+    fn merges_metering_and_metadata_for_both_client_formats() {
+        for protocol in [Protocol::Messages, Protocol::Responses] {
+            let mut output = Output::new(protocol, "local".into());
+            let metering = json!({"cache_read_input_tokens":2, "cache_creation_input_tokens":6});
+            let metadata = json!({"messageMetadataEvent":{"tokenUsage":{
+                "cacheReadInputTokens":11, "uncachedInputTokens":3, "outputTokens":7
+            }}});
+            for (kind, body) in [
+                ("meteringEvent", metering),
+                ("messageMetadataEvent", metadata),
+                ("messageStopEvent", json!({"stop_reason":"END_TURN"})),
+            ] {
+                output.accept(parse_event(kind, &body).unwrap()).unwrap();
+            }
+            assert_eq!(output.token_usage(), (Some(20), Some(7)));
+            let (events, result) = output.finish().unwrap();
+            if protocol == Protocol::Messages {
+                assert_eq!(
+                    result["usage"],
+                    json!({
+                        "input_tokens":3, "output_tokens":7,
+                        "cache_read_input_tokens":11, "cache_creation_input_tokens":6
+                    })
+                );
+                assert_eq!(events[0]["usage"], result["usage"]);
+            } else {
+                assert_eq!(
+                    result["usage"],
+                    json!({
+                        "input_tokens":20, "output_tokens":7, "total_tokens":27,
+                        "input_tokens_details":{"cached_tokens":11}
+                    })
+                );
+                assert_eq!(events[0]["response"]["usage"], result["usage"]);
+            }
+        }
+    }
+
+    #[test]
+    fn distinguishes_legacy_totals_from_incomplete_or_zero_counters() {
+        let mut usage = TokenUsage::parse(&json!({"cacheReadInputTokens":15}));
+        assert_eq!(usage.total_input(), None);
+        usage.merge(TokenUsage::parse(
+            &json!({"inputTokens":19,"outputTokens":0}),
+        ));
+        assert_eq!(usage.total_input(), Some(19));
+        assert_eq!(usage.uncached_input(), Some(4));
+        assert_eq!(usage.output, Some(0));
+        usage.merge(TokenUsage::parse(&json!({"uncachedInputTokens":u64::MAX})));
+        assert_eq!(usage.total_input(), Some(u64::MAX));
+    }
+
+    #[test]
+    fn context_percentage_needs_an_explicit_stop_and_never_estimates_tokens() {
+        let mut output = Output::new(Protocol::Responses, "local".into());
+        let context = json!({"contextUsagePercentage":98.2});
+        output
+            .accept(parse_event("contextUsageEvent", &context).unwrap())
+            .unwrap();
+        assert_eq!(output.token_usage(), (None, None));
+        assert!(output.finish().is_err());
+
+        let end = json!({
+            "contextUsagePercentage":100,
+            "stopReason":"MODEL_CONTEXT_WINDOW_EXCEEDED",
+            "tokenUsage":{"outputTokens":10}
+        });
+        output
+            .accept(parse_event("contextUsageEvent", &end).unwrap())
+            .unwrap();
+        assert_eq!(output.token_usage(), (None, Some(10)));
+        let (events, result) = output.finish().unwrap();
+        assert_eq!(events[0]["type"], "response.incomplete");
+        assert_eq!(result["status"], "incomplete");
+        assert_eq!(result["usage"], Value::Null);
     }
 }

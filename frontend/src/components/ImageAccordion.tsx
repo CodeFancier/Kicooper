@@ -180,46 +180,6 @@ export type Source = keyof typeof sources;
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 
-/* ── the strip's own size ──────────────────────────────────
-   Fixed, like every block here: the wall measures what a
-   component draws and scales it, so a block that sized itself
-   from its container would be a different shape in the wall,
-   the overlay and the canvas.
-
-   340 across and 300 down. At the default gap that is five
-   pictures a little under 62 wide against 300 tall — about
-   one to five, which is the ratio at which a photograph stops
-   being a photograph and becomes a stripe of colour. That is
-   the point of the shut state: you can see there are five
-   pictures and you cannot see what any of them is.
-
-   The strip's width is NOT a function of the count. Take a
-   picture out of KEEP and the rest get wider rather than the
-   block getting narrower — which is the right way round: the
-   wall scales a block by its longest side, so a narrower strip
-   would be a TALLER tile drawn smaller, and the block would
-   change its footprint over a decision about its contents. */
-const W = 340;
-const H = 300;
-
-/* ── the pictures ──────────────────────────────────────────
-   The carousel's five, reused rather than another set of
-   photographs inlined into the bundle. They are already
-   800x1200 portrait, which is the one shape this block wants,
-   and a second 150KB of base64 to show the same idea would be
-   most of a megabyte of prompt for the person who copies it.
-
-   ── NAMED, NOT TAKEN WHOLE ───────────────────────────────
-   `SHOTS` itself would do the same thing today and would
-   silently do something else the moment a sixth picture went
-   into src/assets/carousel: the order there is whatever the
-   filenames sort to, so a new file would arrive in this strip
-   and change what it is, unasked. shots.ts carries each
-   filename for exactly this reason and the carousel already
-   picks by name.
-
-   So this list is the block's own, and it is the one place to
-   change what is in the strip or how many. */
 const KEEP: Source[] = ["builder-id", "google", "github", "idc"];
 const PICS = KEEP.map((name) => ({ name, ...sources[name] }));
 
@@ -339,7 +299,7 @@ export function ImageAccordion({
       role="group"
       aria-label="选择账户类型"
       /* the same radius the pictures take — see RMAX */
-      style={{ width: W, height: H, gap: g, borderRadius: Math.min(RMAX, g) }}
+      style={{ gap: g, borderRadius: Math.min(RMAX, g) }}
       /* ── `out` with a containment test, not `leave` ───────
          The same swap the tilt card and the card stack make,
          and for the same reason: the rehearsal's last beat

@@ -1,6 +1,6 @@
 use crate::{
     request::{Checked, Protocol},
-    upstream::Event,
+    upstream::{Event, TokenUsage},
 };
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -28,8 +28,7 @@ pub struct Output {
     items: Vec<Value>,
     calls: HashSet<String>,
     reason: Option<&'static str>,
-    input: Option<u64>,
-    output: Option<u64>,
+    usage: TokenUsage,
     bytes: usize,
 }
 fn id(prefix: &str) -> String {
@@ -54,13 +53,12 @@ impl Output {
             items: Vec::new(),
             calls: HashSet::new(),
             reason: None,
-            input: None,
-            output: None,
+            usage: TokenUsage::default(),
             bytes: 0,
         }
     }
     pub fn token_usage(&self) -> (Option<u64>, Option<u64>) {
-        (self.input, self.output)
+        (self.usage.total_input(), self.usage.output)
     }
 
     fn messages(&self) -> bool {
@@ -227,21 +225,18 @@ impl Output {
                     self.close(&mut out)?;
                 }
             }
-            Event::Metadata {
-                reason,
-                input,
-                output,
-            } => {
-                self.input = input.or(self.input);
-                self.output = output.or(self.output);
+            Event::Metadata { reason, usage } => {
+                self.usage.merge(usage);
                 if let Some(r) = reason {
                     if self.reason.is_some() || matches!(self.open, Some(Block::Tool { .. })) {
                         return Err("unexpected stop or unfinished tool");
                     }
-                    self.reason = Some(match r.to_ascii_uppercase().as_str() {
+                    self.reason = Some(match r.trim().to_ascii_uppercase().as_str() {
                         "END_TURN" | "COMPLETE" => "end_turn",
                         "TOOL_USE" if !self.calls.is_empty() => "tool_use",
-                        "LENGTH" | "MAX_TOKENS" => "max_tokens",
+                        "LENGTH" | "MAX_TOKEN" | "MAX_TOKENS" | "MODEL_CONTEXT_WINDOW_EXCEEDED" => {
+                            "max_tokens"
+                        }
                         _ => return Err("unsupported stop reason"),
                     });
                 }
@@ -259,7 +254,17 @@ impl Output {
         self.close(&mut out)?;
         let items = std::mem::take(&mut self.items);
         let body = if self.messages() {
-            let usage = json!({"input_tokens":self.input.unwrap_or(0),"output_tokens":self.output.unwrap_or(0)});
+            // Messages reports uncached input and the two cache counters separately.
+            let mut usage = json!({
+                "input_tokens": self.usage.uncached_input().unwrap_or(0),
+                "output_tokens": self.usage.output.unwrap_or(0)
+            });
+            if let Some(read) = self.usage.cache_read {
+                usage["cache_read_input_tokens"] = read.into();
+            }
+            if let Some(written) = self.usage.cache_write {
+                usage["cache_creation_input_tokens"] = written.into();
+            }
             out.push(json!({"type":"message_delta","delta":{"stop_reason":reason,"stop_sequence":null},"usage":usage}));
             out.push(json!({"type":"message_stop"}));
             json!({"id":self.id,"type":"message","role":"assistant","model":self.model,"content":items,"stop_reason":reason,"stop_sequence":null,"usage":usage})
@@ -276,9 +281,13 @@ impl Output {
             if incomplete {
                 body["incomplete_details"] = json!({"reason":"max_output_tokens"});
             }
-            body["usage"] = match (self.input, self.output) {
+            body["usage"] = match self.token_usage() {
                 (Some(i), Some(o)) => {
-                    json!({"input_tokens":i,"output_tokens":o,"total_tokens":i.saturating_add(o)})
+                    let mut usage = json!({"input_tokens":i,"output_tokens":o,"total_tokens":i.saturating_add(o)});
+                    if let Some(read) = self.usage.cache_read {
+                        usage["input_tokens_details"] = json!({"cached_tokens":read.min(i)});
+                    }
+                    usage
                 }
                 _ => Value::Null,
             };
