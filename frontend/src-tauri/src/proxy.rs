@@ -1,5 +1,4 @@
 //! UI state for the CLI-backed proxy. No upstream credentials enter the WebView.
-use crate::gateway::local_client;
 use kicooper::{
     cli_identity::{self, Identity},
     cli_proxy::Proxy,
@@ -12,6 +11,15 @@ use std::{
 use tauri::State;
 use tokio::sync::Mutex;
 use uuid::Uuid;
+
+fn local_client() -> reqwest::Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
+        .timeout(Duration::from_secs(3))
+        .build()
+}
 
 #[derive(Default)]
 pub(crate) struct DesktopProxy(Mutex<Controller>);

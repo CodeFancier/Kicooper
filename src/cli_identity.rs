@@ -355,7 +355,7 @@ mod tests {
             &binary,
             r#"#!/bin/sh
 test "$#" = 3 && test "$*" = "whoami --format json" || exit 1
-test -z "$KIRO_API_KEY$KICOOPER_API_KEY$KICOOPER_ADMIN_TOKEN" || exit 2
+test -z "$KIRO_API_KEY$KICOOPER_API_KEY" || exit 2
 printf '%s' '{"account":{"provider":"Google","email":"test@example.org"}}'
 "#,
         )

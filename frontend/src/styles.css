@@ -16,9 +16,8 @@ body { font: .875rem/1.5 var(--ui); }
 h1, h2, h3 { font: inherit; }
 small { font-size: 80%; }
 ul { list-style: none; }
-table { border-collapse: collapse; text-indent: 0; border-color: inherit; }
 code, pre { font-family: var(--mono); font-size: 1em; }
-img, svg, canvas { display: block; vertical-align: middle; }
+img, svg { display: block; vertical-align: middle; }
 img { max-width: 100%; height: auto; }
 svg { flex: none; }
 button, select, input, textarea {
@@ -35,8 +34,6 @@ button { user-select: none; -webkit-user-select: none; }
 button, select, input { transition: background-color .16s, color .16s, box-shadow .16s, transform .16s; }
 button:disabled { cursor: default; opacity: .58; }
 button:not(:disabled):active { transform: scale(.96); }
-:is(button,input,select):focus-visible { outline: 2px solid var(--green, currentColor); outline-offset: 2px; }
-.loading-gateway { width: fit-content; margin: 12px auto; background: Canvas; color: CanvasText; padding: 12px 16px; border-radius: 14px; }
 .spin { animation: turn .75s linear infinite; }
 @keyframes turn { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) {

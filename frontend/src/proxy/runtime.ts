@@ -4,7 +4,7 @@ export const demo = !isTauri();
 export type Activity = {
   outcome: "completed" | "failed" | "cancelled"; reason?: string;
   protocol: "Responses" | "Messages"; model: string; duration_ms: number; at: number;
-  credits?: number | null; input_tokens?: number | null; output_tokens?: number | null;
+  credits?: number | null;
 };
 type Running = {
   url: string; model: string | null; models: string[]; sandbox: boolean;
@@ -31,7 +31,12 @@ function initial(): Snapshot {
   const base: Snapshot = { state: "ready", identity: account, service: null, checked_ms: null, revision: "demo" };
   if (mode === "ready" || mode === "changed") return { ...base, state: mode };
   if (mode === "signed_out" || mode === "missing") return { ...base, state: mode, identity: null };
-  return { ...base, state: "running", service: sample(8337), checked_ms: 2 };
+  const service = sample(8337);
+  if (mode === "default") {
+    service.model = null;
+    service.models = ["kiro-default"];
+  }
+  return { ...base, state: "running", service, checked_ms: 2 };
 }
 let simulated = initial();
 

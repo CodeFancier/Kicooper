@@ -4,7 +4,7 @@
 //! client. Kiro's own built-ins run in the agent, outside that client boundary.
 //! An untrusted workspace and the optional shell sandbox are not process isolation.
 
-use crate::upstream::Event;
+use crate::Checked;
 use futures_util::Stream;
 use serde_json::{Value, json};
 use std::{path::Path, process::Stdio, time::Duration};
@@ -25,13 +25,16 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 const TURN_TIMEOUT: Duration = Duration::from_secs(300);
 
 const INVALID: &str = "invalid Kiro CLI ACP response";
-const CLOSED: &str = "Kiro CLI connection interrupted";
-const DENIED: &str = "Kiro CLI tool use and client operations are disabled";
-const LOGIN: &str = "Kiro CLI authentication required; run kiro-cli login";
-const TIMEOUT: &str = "Kiro CLI timeout";
+pub(crate) const CLOSED: &str = "Kiro CLI connection interrupted";
+pub(crate) const DENIED: &str = "Kiro CLI tool use and client operations are disabled";
+pub(crate) const LOGIN: &str = "Kiro CLI authentication required; run kiro-cli login";
+pub(crate) const TIMEOUT: &str = "Kiro CLI timeout";
 const TOO_LARGE: &str = "Kiro CLI response exceeded the size limit";
 
-type Checked<T> = Result<T, &'static str>;
+pub(crate) enum Event {
+    Text(String),
+    Completed { credits: Option<f64> },
+}
 
 /// An isolated CLI instance. Its stdout, stdin and temporary directory are
 /// owned by one request, including when the client disconnects mid-stream.
@@ -253,7 +256,7 @@ impl Session {
             "jsonrpc":"2.0", "id":1, "method":"initialize",
             "params":{
                 "protocolVersion":1,
-                "clientInfo":{"name":"KiCooper","version":env!("CARGO_PKG_VERSION")},
+                "clientInfo":{"name":"Kicooper","version":env!("CARGO_PKG_VERSION")},
                 "clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false}
             }
         })).await?;
@@ -451,9 +454,7 @@ impl Session {
         if result["stopReason"] != "end_turn" {
             return Err("Kiro CLI did not complete the turn");
         }
-        Ok(Event::Metadata {
-            reason: Some("END_TURN".into()),
-            usage: Default::default(),
+        Ok(Event::Completed {
             credits: self.credits,
         })
     }
@@ -503,6 +504,7 @@ mod tests {
 [ "$*" = 'acp --agent-engine v3 --auth-method cli --workspace-trust untrusted' ]
 IFS= read -r init
 case "$init" in *'"method":"initialize"'*) ;; *) exit 1 ;; esac
+case "$init" in *'"clientInfo":{"name":"Kicooper"'*) ;; *) exit 1 ;; esac
 case "$init" in *'"readTextFile":false'*'"writeTextFile":false'*'"terminal":false'*) ;; *) exit 1 ;; esac
 printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"_meta":{"kiro":{"sessionSandbox":true}}}}}'
 IFS= read -r new
@@ -540,10 +542,12 @@ printf '%s\n' '{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}'
         for expected in ["Hello ", "世界"] {
             assert!(matches!(output.next().await, Some(Ok(Event::Text(text))) if text == expected));
         }
-        assert!(
-            matches!(output.next().await, Some(Ok(Event::Metadata { reason: Some(reason), usage, credits: Some(0.75) }))
-                if reason == "END_TURN" && usage.total_input().is_none() && usage.output.is_none())
-        );
+        assert!(matches!(
+            output.next().await,
+            Some(Ok(Event::Completed {
+                credits: Some(0.75)
+            }))
+        ));
         assert!(output.next().await.is_none());
     }
 
@@ -585,7 +589,7 @@ printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}'
         assert!(matches!(stream.next().await, Some(Ok(Event::Text(text))) if text == "ok"));
         assert!(matches!(
             stream.next().await,
-            Some(Ok(Event::Metadata { credits: None, .. }))
+            Some(Ok(Event::Completed { credits: None }))
         ));
     }
 

@@ -1,4 +1,5 @@
 //! Text-only terminal client for the local Kiro CLI proxy.
+use kicooper::cli_proxy::DEFAULT_MODEL;
 use reqwest::{Client, Response, header};
 use serde_json::{Value, json};
 use std::{
@@ -8,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-const HELP: &str = r#"kp · Kiro Proxy 本机文本客户端
+const HELP: &str = r#"kp · Kicooper 本机文本客户端
 
   kp models               列出可用模型 ID
   kp check                仅检查本机 /v1/models 和密钥，不发起推理
@@ -27,8 +28,8 @@ kp ask 从标准输入读取 UTF-8 文本直到 EOF，随后通过本机代理�
 
 const LIMIT: usize = 1024 * 1024;
 const INVALID_PORT: &str = "KICOOPER_CLI_PORT 必须是 1 到 65535 之间的端口号";
-const INVALID_KEY: &str = "请用 Kiro Proxy 当前的临时密钥设置 KICOOPER_API_KEY";
-const INVALID_MODELS: &str = "模型列表无效，请确认端口对应 Kiro Proxy";
+const INVALID_KEY: &str = "请用 Kicooper 当前的临时密钥设置 KICOOPER_API_KEY";
+const INVALID_MODELS: &str = "模型列表无效，请确认端口对应 Kicooper";
 const INVALID_STREAM: &str = "响应流格式异常，未收到完整回答";
 const TOO_LARGE: &str = "请求超过 1 MiB，请缩短输入";
 const WRITE_ERROR: &str = "无法写入标准输出";
@@ -51,7 +52,7 @@ fn parse(args: &[&str]) -> Result<Command> {
         [] | ["--help" | "-h"] | ["ask" | "check" | "models", "--help" | "-h"] => Ok(Command::Help),
         ["models"] => Ok(Command::Models),
         ["check"] => Ok(Command::Check),
-        ["ask"] => Ok(Command::Ask("kiro-default".into())),
+        ["ask"] => Ok(Command::Ask(DEFAULT_MODEL.into())),
         ["ask", "--model", id] if valid_model(id) && !id.starts_with('-') => {
             Ok(Command::Ask((*id).into()))
         }
@@ -229,7 +230,7 @@ impl TextStream {
                     "response.completed" if self.wrote_text => return Ok(true),
                     "response.completed" => return Err("代理未返回文本"),
                     "response.incomplete" => return Err("回答已截断"),
-                    "response.failed" | "error" => return Err("生成失败，请检查 Kiro Proxy 面板"),
+                    "response.failed" | "error" => return Err("生成失败，请检查 Kicooper 面板"),
                     "response.function_call_arguments.delta" => return Err("kp 不支持工具调用"),
                     _ => {}
                 }
@@ -237,6 +238,13 @@ impl TextStream {
             self.line.clear();
         }
         Ok(false)
+    }
+}
+
+fn model_summary(models: &[String]) -> String {
+    match models.iter().filter(|id| *id != DEFAULT_MODEL).count() {
+        0 => "仅提供 CLI 默认模型".into(),
+        n => format!("可选 {n} 个模型"),
     }
 }
 
@@ -259,10 +267,10 @@ async fn run() -> Result<()> {
     )?;
     match command {
         Command::Check => {
-            let count = proxy.models().await?.len();
+            let summary = model_summary(&proxy.models().await?);
             writeln!(
                 out,
-                "本机连接与密钥验证通过，可见 {count} 个模型。仅检查了 /v1/models，未验证推理。"
+                "本机连接与密钥验证通过，{summary}。仅检查了 /v1/models，未验证推理。"
             )
             .map_err(|_| WRITE_ERROR)?;
             writeln!(
@@ -306,6 +314,13 @@ async fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn model_count_excludes_the_cli_default_alias() {
+        let models = ["kiro-default".into(), "fast".into(), "auto".into()];
+        assert_eq!(model_summary(&models), "可选 2 个模型");
+        assert_eq!(model_summary(&models[..1]), "仅提供 CLI 默认模型");
+    }
 
     #[test]
     fn command_and_port_never_accept_a_host_or_a_prompt_argument() {

@@ -10,12 +10,11 @@ use tauri::{
     WindowEvent,
 };
 
-const TRAY_ID: &str = "kiro-proxy";
+const TRAY_ID: &str = "kicooper";
 
 #[derive(Default)]
 struct Popup {
     has_tray: bool,
-    manual: AtomicBool,
     revision: AtomicU64,
     visible_at_press: AtomicBool,
 }
@@ -34,25 +33,37 @@ impl Popup {
     }
 }
 
-pub(crate) fn manual(window: &WebviewWindow) -> bool {
-    window.state::<Popup>().manual.load(SeqCst)
+// Mirror the two curved inlets around the center of the 44 px template.
+fn logo_contains(x: f32, y: f32) -> bool {
+    let y = (y - 22.).abs();
+    let bend = |start: f32| {
+        let t = ((x - start) / 17.).clamp(0., 1.);
+        t * t * (3. - 2. * t)
+    };
+    let inner = 8. - 10. * bend(2.);
+    let outer = 15. - 10. * bend(4.);
+    let pipe = (2.0..=42.0).contains(&x) && (inner..=outer).contains(&y);
+
+    // A raised collar with a transparent curved inset replaces the metal shading.
+    let dx = (x - 23.5 - y * y / 48.).abs();
+    let collar = (dx - 1.25).max(0.).hypot((y - 4.75).max(0.));
+    (pipe || collar <= 3.25) && collar >= 0.75
 }
 
-// Two opposing arrows, with round line caps. AppKit uses only this alpha mask.
+// AppKit tints the alpha mask. Supersample the curves and the narrow collar.
 fn template() -> Image<'static> {
     let mut rgba = Vec::with_capacity(44 * 44 * 4);
     for row in 0..44 {
         for column in 0..44 {
-            let (x, y) = (column as f32 + 0.5, row as f32 + 0.5);
-            let mut distance = f32::MAX;
-            for (x, y) in [(x, y), (44. - x, 44. - y)] {
-                for (dx, dy) in [(-28., 0.), (-7., -7.), (-7., 7.)] {
-                    let (px, py) = (x - 36., y - 15.);
-                    let t = ((px * dx + py * dy) / (dx * dx + dy * dy)).clamp(0., 1.);
-                    distance = distance.min((px - t * dx).hypot(py - t * dy));
+            let mut covered = 0;
+            for sy in 0..4 {
+                for sx in 0..4 {
+                    let x = column as f32 + (sx as f32 + 0.5) / 4.;
+                    let y = row as f32 + (sy as f32 + 0.5) / 4.;
+                    covered += u16::from(logo_contains(x, y));
                 }
             }
-            let alpha = ((2.4 - distance).clamp(0., 1.) * 255.) as u8;
+            let alpha = ((covered * 255 + 8) / 16) as u8;
             rgba.extend_from_slice(&[0, 0, 0, alpha]);
         }
     }
@@ -133,7 +144,7 @@ fn show(window: &WebviewWindow, anchor: Option<Point>) -> tauri::Result<()> {
     if window.is_minimized().unwrap_or(false) {
         window.unminimize()?;
     }
-    if !manual(window) && position_popup(window, anchor).is_err() {
+    if position_popup(window, anchor).is_err() {
         // Some compositors do not allow clients to position their own windows.
         let _ = window.center();
     }
@@ -159,7 +170,7 @@ fn hide(window: &WebviewWindow) -> tauri::Result<()> {
 
 fn on_window_event(window: &WebviewWindow, event: &WindowEvent) {
     let popup = window.state::<Popup>();
-    if !popup.has_tray || manual(window) {
+    if !popup.has_tray {
         return;
     }
     match event {
@@ -230,7 +241,7 @@ pub(crate) fn reopen(app: &AppHandle) {
 fn install(app: &App) -> tauri::Result<TrayIcon> {
     let open = MenuItem::with_id(app, "proxy.show", "显示窗口", true, None::<&str>)?;
     let separator = PredefinedMenuItem::separator(app)?;
-    let quit = MenuItem::with_id(app, "proxy.quit", "退出 Kiro Proxy", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "proxy.quit", "退出 Kicooper", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open, &separator, &quit])?;
     let icon = if cfg!(target_os = "macos") {
         template()
@@ -241,7 +252,7 @@ fn install(app: &App) -> tauri::Result<TrayIcon> {
             .unwrap_or_else(template)
     };
     TrayIconBuilder::with_id(TRAY_ID)
-        .tooltip("Kiro Proxy")
+        .tooltip("Kicooper")
         .icon_templated(icon)
         .menu(&menu)
         .show_menu_on_left_click(false)
@@ -283,26 +294,6 @@ pub(crate) fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 #[tauri::command]
-pub(crate) fn set_proxy_view(window: WebviewWindow, manual: bool) -> Result<(), String> {
-    let popup = window.state::<Popup>();
-    popup.revision.fetch_add(1, SeqCst);
-    let previous = popup.manual.swap(manual, SeqCst);
-    let result = if manual {
-        crate::position_dock(&window, false, true)
-    } else {
-        position_popup(&window, tray_anchor(window.app_handle()))
-    };
-    #[cfg(target_os = "macos")]
-    if popup.has_tray && result.is_ok() {
-        let _ = window.set_visible_on_all_workspaces(!manual);
-    }
-    result.map_err(|error| {
-        popup.manual.store(previous, SeqCst);
-        error.to_string()
-    })
-}
-
-#[tauri::command]
 pub(crate) fn hide_proxy(window: WebviewWindow) -> Result<(), String> {
     hide(&window).map_err(|error| error.to_string())
 }
@@ -317,13 +308,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn template_has_transparent_edges_and_symmetric_arrows() {
+    fn template_joins_two_inlets_under_a_hollow_collar() {
         let icon = template();
-        let alpha: Vec<_> = icon.rgba().iter().skip(3).step_by(4).copied().collect();
-        assert!(alpha.contains(&255));
-        assert!(alpha.iter().eq(alpha.iter().rev()));
-        assert!(alpha[..44].iter().all(|a| *a == 0));
-        assert!(alpha.iter().step_by(44).all(|a| *a == 0));
+        let alpha = |x: usize, y: usize| icon.rgba()[(44 * y + x) * 4 + 3];
+        for i in 0..44 {
+            assert_eq!(
+                [alpha(i, 0), alpha(i, 43), alpha(0, i), alpha(43, i)],
+                [0; 4]
+            );
+        }
+        assert_eq!([alpha(4, 10), alpha(4, 22), alpha(4, 33)], [255, 0, 255]);
+        assert_eq!(alpha(17, 22), 255);
+        assert_eq!([alpha(24, 15), alpha(24, 22), alpha(24, 28)], [255, 0, 255]);
+        assert_eq!([alpha(36, 15), alpha(36, 22), alpha(36, 28)], [0, 255, 0]);
     }
 
     #[test]

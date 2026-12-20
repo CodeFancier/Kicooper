@@ -23,18 +23,22 @@ printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"mock","configOptio
 IFS= read -r prompt
 printf '%s\n' "$prompt" >> "$0.prompts"
 printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"mock","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Hello "}}}}'
-case "$prompt" in *'"text":"wait"'*) IFS= read -r wait ;; esac
+case "$prompt" in
+    *'"text":"wait"'*) IFS= read -r wait ;;
+    *'"text":"interrupt"'*) exit 1 ;;
+esac
 printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"mock","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"世界"}}}}'
+printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"mock","update":{"sessionUpdate":"session_info_update","_meta":{"kiro":{"kind":"turn_completion","promptTurnSummaries":[{"unit":"credit","usage":0.25}]}}}}}'
 printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}'
 "#;
 
-struct Gateway {
+struct Fixture {
     proxy: Proxy,
     dir: TempDir,
     client: Client,
 }
 
-impl Gateway {
+impl Fixture {
     async fn start() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let binary = dir.path().join("kiro-cli");
@@ -78,7 +82,15 @@ impl Gateway {
     async fn stop(self) {
         let addr = self.proxy.addr;
         self.proxy.stop().await;
-        assert!(TcpStream::connect(addr).await.is_err());
+        // A parallel fixture can still have a fork in progress until exec
+        // closes inherited sockets. Bound the time allowed for port release.
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while TcpStream::connect(addr).await.is_ok() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("proxy port remained open after stop");
     }
 }
 
@@ -93,11 +105,11 @@ fn turn(path: &str, stream: bool) -> Value {
 
 #[tokio::test]
 async fn authenticates_and_serves_json_and_sse_through_fresh_cli_sessions() {
-    let gateway = Gateway::start().await;
-    let models = || gateway.client.get(gateway.url("models"));
+    let fixture = Fixture::start().await;
+    let models = || fixture.client.get(fixture.url("models"));
     assert_eq!(models().send().await.unwrap().status(), 401);
     let list: Value = models()
-        .bearer_auth(gateway.proxy.local_key())
+        .bearer_auth(fixture.proxy.local_key())
         .send()
         .await
         .unwrap()
@@ -108,9 +120,12 @@ async fn authenticates_and_serves_json_and_sse_through_fresh_cli_sessions() {
         .unwrap();
     assert_eq!(list["data"][0]["id"], "kiro-default");
     assert_eq!(list["data"][1]["id"], "fast");
-    assert!(gateway.calls("prompts").is_empty());
+    assert_eq!(list["data"].as_array().unwrap().len(), 2);
+    assert_eq!(list["first_id"], "kiro-default");
+    assert_eq!(list["last_id"], "fast");
+    assert!(fixture.calls("prompts").is_empty());
     for path in ["messages", "responses"] {
-        let body: Value = gateway
+        let body: Value = fixture
             .post(path)
             .json(&turn(path, false))
             .send()
@@ -124,11 +139,13 @@ async fn authenticates_and_serves_json_and_sse_through_fresh_cli_sessions() {
         if path == "messages" {
             assert_eq!(body["stop_reason"], "end_turn");
             assert_eq!(body["content"][0]["text"], "Hello 世界");
+            assert_eq!(body["usage"], json!({"input_tokens":0,"output_tokens":0}));
         } else {
             assert_eq!(body["status"], "completed");
             assert_eq!(body["output"][0]["content"][0]["text"], "Hello 世界");
+            assert_eq!(body.get("usage"), Some(&Value::Null));
         }
-        let response = gateway
+        let response = fixture
             .post(path)
             .json(&turn(path, true))
             .send()
@@ -148,6 +165,9 @@ async fn authenticates_and_serves_json_and_sse_through_fresh_cli_sessions() {
         let last = events.last().unwrap();
         let text: String = if path == "messages" {
             assert_eq!(events[0]["type"], "message_start");
+            assert_eq!(events[1]["type"], "content_block_start");
+            assert_eq!(events[4]["type"], "content_block_stop");
+            assert_eq!(events[5]["delta"]["stop_reason"], "end_turn");
             assert_eq!(last["type"], "message_stop");
             events
                 .iter()
@@ -156,12 +176,17 @@ async fn authenticates_and_serves_json_and_sse_through_fresh_cli_sessions() {
         } else {
             assert_eq!(events[0]["type"], "response.created");
             assert_eq!(last["type"], "response.completed");
+            assert_eq!(events[0]["response"]["id"], last["response"]["id"]);
+            assert_eq!(events[1]["item"]["id"], last["response"]["output"][0]["id"]);
+            for (i, event) in events.iter().enumerate() {
+                assert_eq!(event["sequence_number"], i);
+            }
             events.iter().filter_map(|e| e["delta"].as_str()).collect()
         };
         assert_eq!(text, "Hello 世界");
     }
-    assert_eq!(gateway.calls("sessions").lines().count(), 5); // Startup + four turns.
-    let prompts = gateway.calls("prompts");
+    assert_eq!(fixture.calls("sessions").lines().count(), 5); // Startup + four turns.
+    let prompts = fixture.calls("prompts");
     assert_eq!(prompts.lines().count(), 4);
     for line in prompts.lines() {
         let rpc: Value = serde_json::from_str(line).unwrap();
@@ -171,33 +196,36 @@ async fn authenticates_and_serves_json_and_sse_through_fresh_cli_sessions() {
             json!([{"type":"text","text":"private text"}])
         );
     }
-    let stats = gateway.proxy.snapshot();
+    let stats = fixture.proxy.snapshot();
     assert_eq!(stats["completed"], 4);
     assert_eq!(stats["active"], 0);
+    assert_eq!(stats["recent"][0]["credits"], 0.25);
+    assert!(stats["recent"][0].get("input_tokens").is_none());
+    assert!(stats["recent"][0].get("output_tokens").is_none());
     for secret in [
-        gateway.proxy.local_key(),
+        fixture.proxy.local_key(),
         "first@example.org",
         "private text",
         "Hello",
     ] {
         assert!(!stats.to_string().contains(secret));
     }
-    gateway.stop().await;
+    fixture.stop().await;
 }
 
 #[tokio::test]
 async fn rejects_invalid_keys_browser_requests_and_tools_before_opening_acp() {
-    let gateway = Gateway::start().await;
-    let sessions = gateway.calls("sessions");
+    let fixture = Fixture::start().await;
+    let sessions = fixture.calls("sessions");
     for path in ["messages", "responses"] {
         let mut body = turn(path, false);
         for request in [
-            gateway
+            fixture
                 .client
-                .post(gateway.url(path))
+                .post(fixture.url(path))
                 .bearer_auth("invalid"),
-            gateway.post(path).header("Origin", "https://example.org"),
-            gateway.post(path).header("sec-fetch-site", "same-origin"),
+            fixture.post(path).header("Origin", "https://example.org"),
+            fixture.post(path).header("sec-fetch-site", "same-origin"),
         ] {
             assert_eq!(request.json(&body).send().await.unwrap().status(), 401);
         }
@@ -207,7 +235,7 @@ async fn rejects_invalid_keys_browser_requests_and_tools_before_opening_acp() {
             json!([{"type":"function","name":"read_file","parameters":{"type":"object"}}])
         };
         assert_eq!(
-            gateway
+            fixture
                 .post(path)
                 .json(&body)
                 .send()
@@ -225,7 +253,7 @@ async fn rejects_invalid_keys_browser_requests_and_tools_before_opening_acp() {
                 json!([{"type":"function_call_output","call_id":"call","output":"secret"}]);
         }
         assert_eq!(
-            gateway
+            fixture
                 .post(path)
                 .json(&history)
                 .send()
@@ -235,20 +263,105 @@ async fn rejects_invalid_keys_browser_requests_and_tools_before_opening_acp() {
             400
         );
     }
-    assert_eq!(gateway.calls("sessions"), sessions);
-    assert!(gateway.calls("prompts").is_empty());
-    gateway.stop().await;
+    assert_eq!(fixture.calls("sessions"), sessions);
+    assert!(fixture.calls("prompts").is_empty());
+    fixture.stop().await;
+}
+
+#[tokio::test]
+async fn rejects_invalid_protocol_fields_and_headers_before_opening_acp() {
+    let fixture = Fixture::start().await;
+    let sessions = fixture.calls("sessions");
+    for (path, field, value) in [
+        ("messages", "max_tokens", json!(0)),
+        ("messages", "system", json!("instruction")),
+        ("responses", "model", json!("not-listed")),
+        ("responses", "previous_response_id", json!("resp_old")),
+        ("responses", "store", json!(true)),
+        ("responses", "stream", json!(42)),
+        ("responses", "input", json!(" /quit")),
+        (
+            "responses",
+            "input",
+            json!([{"role":"user","content":"one"},{"role":"user","content":"two"}]),
+        ),
+    ] {
+        let mut body = turn(path, false);
+        body[field] = value;
+        let response = fixture.post(path).json(&body).send().await.unwrap();
+        assert_eq!(response.status(), 400);
+        assert_eq!(
+            response.json::<Value>().await.unwrap()["error"]["type"],
+            "invalid_request_error"
+        );
+    }
+    let messages = turn("messages", false);
+    for request in [
+        fixture
+            .client
+            .post(fixture.url("messages"))
+            .bearer_auth(fixture.proxy.local_key())
+            .json(&messages),
+        fixture
+            .post("messages")
+            .header("anthropic-beta", "any")
+            .json(&messages),
+        fixture
+            .post("messages")
+            .header("content-type", "application/json")
+            .body("{"),
+    ] {
+        let response = request.send().await.unwrap();
+        assert_eq!(response.status(), 400);
+        assert_eq!(response.json::<Value>().await.unwrap()["type"], "error");
+    }
+    assert_eq!(fixture.calls("sessions"), sessions);
+    assert!(fixture.calls("prompts").is_empty());
+    fixture.stop().await;
+}
+
+#[tokio::test]
+async fn partial_cli_text_never_becomes_a_successful_response() {
+    let fixture = Fixture::start().await;
+    for (path, failure) in [("messages", "error"), ("responses", "response.failed")] {
+        for stream in [false, true] {
+            let mut body = turn(path, stream);
+            if path == "messages" {
+                body["messages"][0]["content"] = "interrupt".into();
+            } else {
+                body["input"] = "interrupt".into();
+            }
+            let response = fixture.post(path).json(&body).send().await.unwrap();
+            if stream {
+                let text = response.text().await.unwrap();
+                let last = text
+                    .lines()
+                    .filter_map(|line| line.strip_prefix("event: "))
+                    .next_back();
+                assert_eq!(last, Some(failure));
+                assert!(!text.contains("message_stop") && !text.contains("response.completed"));
+            } else {
+                assert_eq!(response.status(), 502);
+                assert!(!response.text().await.unwrap().contains("Hello"));
+            }
+        }
+    }
+    let stats = fixture.proxy.snapshot();
+    assert_eq!(stats["failed"], 4);
+    assert_eq!(stats["completed"], 0);
+    assert_eq!(stats["recent"][0]["reason"], "interrupted");
+    fixture.stop().await;
 }
 
 #[tokio::test]
 async fn account_switch_stops_proxy_before_sending_the_next_prompt() {
-    let gateway = Gateway::start().await;
+    let fixture = Fixture::start().await;
     fs::write(
-        gateway.dir.path().join("kiro-cli.identity"),
+        fixture.dir.path().join("kiro-cli.identity"),
         r#"{"account":{"provider":"Google","email":"second@example.org"}}"#,
     )
     .unwrap();
-    let response = gateway
+    let response = fixture
         .post("responses")
         .json(&turn("responses", false))
         .send()
@@ -256,17 +369,41 @@ async fn account_switch_stops_proxy_before_sending_the_next_prompt() {
         .unwrap();
     assert_eq!(response.status(), 503);
     assert!(!response.text().await.unwrap().contains("example.org"));
-    assert!(!gateway.proxy.running());
-    assert!(gateway.calls("prompts").is_empty());
-    gateway.stop().await;
+    assert!(!fixture.proxy.running());
+    assert!(fixture.calls("prompts").is_empty());
+    fixture.stop().await;
+}
+
+#[tokio::test]
+async fn restarting_on_the_same_port_invalidates_the_previous_key() {
+    let fixture = Fixture::start().await;
+    let binary = fixture.dir.path().join("kiro-cli");
+    let identity = cli_identity::read(&binary).await.unwrap().unwrap();
+    let addr = fixture.proxy.addr;
+    let key = fixture.proxy.local_key().to_owned();
+    fixture.proxy.stop().await;
+    let proxy = Proxy::start(binary, identity, addr.port()).await.unwrap();
+    assert_eq!(proxy.addr, addr);
+    let models = || fixture.client.get(format!("http://{addr}/v1/models"));
+    assert_eq!(
+        models().bearer_auth(key).send().await.unwrap().status(),
+        401
+    );
+    let current = models()
+        .bearer_auth(proxy.local_key())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(current.status(), 200);
+    proxy.stop().await;
 }
 
 #[tokio::test]
 async fn stopping_interrupts_a_live_stream_without_reporting_success() {
-    let gateway = Gateway::start().await;
+    let fixture = Fixture::start().await;
     let mut body = turn("responses", true);
     body["input"] = "wait".into();
-    let mut response = gateway
+    let mut response = fixture
         .post("responses")
         .json(&body)
         .send()
@@ -278,8 +415,8 @@ async fn stopping_interrupts_a_live_stream_without_reporting_success() {
     while !String::from_utf8_lossy(&stream).contains("Hello") {
         stream.extend_from_slice(&response.chunk().await.unwrap().unwrap());
     }
-    assert_eq!(gateway.proxy.snapshot()["active"], 1);
-    gateway.stop().await;
+    assert_eq!(fixture.proxy.snapshot()["active"], 1);
+    fixture.stop().await;
     stream.extend_from_slice(&response.bytes().await.unwrap());
     assert!(!String::from_utf8_lossy(&stream).contains("response.completed"));
 }
