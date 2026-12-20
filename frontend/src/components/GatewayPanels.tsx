@@ -1,59 +1,79 @@
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { motion, useReducedMotion } from "framer-motion";
+import { motion } from "framer-motion";
 import {
-  ArrowDownLeft, ArrowUpRight, Check, ChevronDown, CircleAlert, CodeXml, Copy, Layers3, LoaderCircle,
-  Power, RefreshCw, Search, Square, SquareTerminal, Sun, X,
+  ArrowLeft, CheckCircle2, ChevronDown, ChevronRight, CircleAlert, CodeXml,
+  Square, SquareTerminal, Sun,
 } from "lucide-react";
 import { preview, setPreviewRunning } from "./gatewayPreview";
 import { useGateway, type Connected, type Setup } from "./useGateway";
 import { GatewaySignal } from "./GatewaySignal";
 import { ModelSettings, ImportProvider } from "./ProviderSettings";
+import { CopyButton, Feedback, Refresh, credits, type PanelProps } from "./GatewayControls";
+import { SetupFields } from "./GatewaySetup";
 import "./GatewayPanels.css";
 
-function Feedback({ error }: { error?: string }) {
-  if (error) return <div className="feedback" role="alert"><CircleAlert size={19}/>{error}</div>;
-  return <p className="feedback" role="status"><LoaderCircle className="spin" size={18}/>正在读取…</p>;
+type Client = "Codex CLI" | "Claude Code";
+type Connection = PanelProps & { data: Connected };
+
+function Overview({ data, navigate, connect }: Connection & { connect: (name: Client) => void }) {
+  const { data: usage, error } = useGateway("usage");
+  const metrics = [
+    ["请求总数", usage?.requests, "logs"],
+    ["失败请求", usage?.failed, "logs", { outcome: "failed" }],
+    ["启用模型", data.model_mappings && Object.keys(data.model_mappings).length, "models"],
+    ["已用额度", credits(usage?.credits), "usage"],
+  ] as const;
+
+  return <div className="overview">
+    <div className="summary-row">{metrics.map(([label, value, page, target]) =>
+      <button key={label} onClick={() => navigate(page, target)}><span>{label}</span>
+        <b key={value} data-error={!!target && !!value}>{value ?? "—"}</b>
+      </button>)}</div>
+    {error && <p className="failure" role="alert">{error}</p>}
+    <h2>客户端接入</h2>
+    <div className="client-options">
+      {(["Codex CLI", "Claude Code"] as const).map(name => <button key={name}
+        disabled={data.state !== "ready"} onClick={() => connect(name)}>
+        {name === "Codex CLI" ? <SquareTerminal size={22}/> : <Sun size={23}/>}
+        <span>{name}<small>{name === "Codex CLI" ? "Responses" : "Messages"}</small>
+        </span><ChevronRight size={17}/>
+      </button>)}
+    </div>
+  </div>;
 }
 
-function Refresh({ label, refresh, refreshing }: { label: string; refresh: () => void; refreshing: boolean }) {
-  const [turn, setTurn] = useState(0);
-  return <button className="icon" title={label} aria-label={label} disabled={refreshing}
-    onClick={() => { setTurn(turn + 1); refresh(); }}>
-    <RefreshCw key={turn} size={16} className={refreshing ? "spin" : turn ? "turn" : ""} />
-  </button>;
-}
+type Diagnostic = { model_count: number; latency_ms: number };
 
-function CopyButton({ text, label, compact = false }: { text: string; label: string; compact?: boolean }) {
-  const [result, setResult] = useState<"idle" | "copied" | "error">("idle");
+function Diagnostics({ data, model }: { data: Connected; model: string }) {
+  const [revision, setRevision] = useState(0);
+  const [result, setResult] = useState<Diagnostic>();
+  const [failure, setFailure] = useState("");
+  const count = Object.keys(data.model_mappings ?? {}).length;
+  const instanceId = data.instance_id;
   useEffect(() => {
-    if (result === "idle") return;
-    const timer = window.setTimeout(() => setResult("idle"), 2000);
-    return () => window.clearTimeout(timer);
-  }, [result]);
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(text);
-      setResult("copied");
-    } catch { setResult("error"); }
-  }
-  const caption = result === "copied" ? "已复制" : result === "error" ? "复制失败" : label;
-  return <button type="button" className={compact ? "icon copy" : "action primary"}
-    aria-label={caption} aria-live="polite" title={caption} onClick={copy}>
-    {result === "copied" ? <Check size={15} /> : result === "error" ? <CircleAlert size={15}/> : <Copy size={15} />}
-    {!compact && caption}
-  </button>;
+    let valid = true;
+    setFailure("");
+    setResult(undefined);
+    const check = preview ? Promise.resolve({ model_count: count, latency_ms: 4 }) :
+      invoke<Diagnostic>("diagnose_gateway", { instanceId, model });
+    void check.then(value => { if (valid) setResult(value); }, error => { if (valid) setFailure(String(error)); });
+    return () => { valid = false; };
+  }, [revision, count, instanceId, model]);
+  return <div className="diagnostic" role="status">
+    {failure ? <><CircleAlert size={16}/><span className="failure">{failure}</span></> :
+      result ? <><CheckCircle2 size={16}/><span>本机鉴权通过 · {result.model_count} 个模型 · {result.latency_ms} ms</span></> :
+      <span>正在检查本机密钥和模型…</span>}
+    <Refresh label="重新检查连接" refreshing={!failure && !result} refresh={() => setRevision(n => n + 1)}/>
+  </div>;
 }
 
-function ClientConnection({ data, refresh }: { refresh: () => void; data: Connected }) {
-  const [client, setClient] = useState<"Codex CLI" | "Claude Code">("Codex CLI");
-  const [selected, setSelected] = useState("");
-  const [manual, setManual] = useState(!data.model_mappings);
-  const configuration = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const scroller = configuration.current?.closest(".panel-content");
-    if (manual && scroller) scroller.scrollTop = scroller.scrollHeight;
-  }, [manual, client]);
+function ClientConnection({ data, refresh, navigate, initial, clientModel, onBack }: Connection & {
+  initial: Client; refresh: () => void; onBack: () => void;
+}) {
+  const [client, setClient] = useState<Client>(initial);
+  const [selected, setSelected] = useState(clientModel ?? "");
+  const [manual, setManual] = useState(true);
   const model = selected && data.model_mappings && Object.hasOwn(data.model_mappings, selected)
     ? selected : data.model ?? "";
   const url = data.data_url.replace(/\/$/, "");
@@ -66,7 +86,7 @@ function ClientConnection({ data, refresh }: { refresh: () => void; data: Connec
   const ready = data.state === "ready";
   return <section className="connection">
     <div className="section-heading">
-      <h2>客户端接入</h2>
+      <h2><button className="text-action" onClick={onBack}><ArrowLeft size={16}/>网关概览</button></h2>
       <div className="switcher" role="group" aria-label="选择客户端">
         {(["Codex CLI", "Claude Code"] as const).map(name =>
           <button key={name} aria-pressed={client === name} onClick={() => setClient(name)}>
@@ -78,42 +98,27 @@ function ClientConnection({ data, refresh }: { refresh: () => void; data: Connec
       </div>
     </div>
     {data.model_mappings && <ModelSettings model={model} mappings={data.model_mappings}
-      ready={ready} select={setSelected} refresh={refresh} />}
+      instanceId={data.instance_id} ready={ready} select={setSelected} refresh={refresh} />}
+    {ready && model && <Diagnostics key={JSON.stringify([model, data.model_mappings?.[model]])}
+      model={model} data={data}/>}
     <div className="client-actions">
       <button className="text-action" aria-expanded={manual} onClick={() => setManual(!manual)}>
         <CodeXml size={16}/>手动配置<ChevronDown size={14}/>
       </button>
       {data.model_mappings && <ImportProvider key={snippet} client={client === "Codex CLI" ? "codex" : "claude"}
-        model={model} ready={ready} />}
+        model={model} ready={ready} instanceId={data.instance_id} />}
       <CopyButton key={"copy-" + snippet} text={snippet} label="复制配置"/>
     </div>
-    {manual && <div className="manual" key={snippet} ref={configuration}>
+    {manual && <div className="manual" key={snippet} >
       <pre><code>{snippet}</code></pre>
-      <p className="note">{client === "Codex CLI" ? "合并到 ~/.codex/config.toml。" : "在启动 Claude Code 的终端中运行。"}请先设置 KICOOPER_API_KEY。</p>
+      <p className="note">{client === "Codex CLI" ? "合并到 ~/.codex/config.toml。" : "在启动 Claude Code 的终端中运行。"}请先设置 KICOOPER_API_KEY。
+        <button className="link-button" onClick={() => navigate("keys")}>管理密钥</button></p>
     </div>}
   </section>;
 }
 
-function SetupFields({ needs, pending, start, model }: {
-  needs: Setup; pending: boolean; start: (event: FormEvent<HTMLFormElement>) => void; model?: string;
-}) {
-  const missing = Object.values(needs).some(Boolean);
-  return <form className="setup form-grid" onSubmit={start} autoComplete="off">
-    {missing && <h2>网关配置</h2>}
-    {needs.model && <label>模型 ID<input name="model" placeholder="输入模型 ID" required /></label>}
-    {needs.upstreamUrl && <label>Kiro 生成端点<input name="upstreamUrl" type="url" placeholder="https://…" required /></label>}
-    {needs.upstreamToken && <label>上游访问令牌<input name="upstreamToken" type="password" placeholder="Kiro 访问令牌" required /></label>}
-    {needs.apiKey && <label>本地 API 密钥<input name="apiKey" type="password" placeholder="为本机客户端设置密钥" required /></label>}
-    <div className="setup-actions">
-      {model ? <span className="default-model">默认模型 <code>{model}</code></span> : <span className="note">密钥仅用于本次运行</span>}
-      <button className="action primary" type="submit" disabled={pending}>
-        <Power size={16}/>{pending ? "启动中…" : "启动网关"}
-      </button>
-    </div>
-  </form>;
-}
-
-export function StartPanel() {
+export function StartPanel({ navigate, clientModel }: PanelProps) {
+  const [client, setClient] = useState<Client | undefined>(clientModel ? "Codex CLI" : undefined);
   const { data, error, refresh, refreshing } = useGateway("status");
   const [pending, setPending] = useState(false);
   const [failure, setFailure] = useState("");
@@ -149,7 +154,7 @@ export function StartPanel() {
     const fields = new FormData(event.currentTarget);
     const value = (name: keyof Setup) => String(fields.get(name) ?? "").trim();
     void update(async () => {
-      if (preview) setPreviewRunning(true);
+      if (preview) setPreviewRunning(true, value("model"));
       else await invoke("start_gateway", { model: value("model"), upstreamUrl: value("upstreamUrl"),
         upstreamToken: value("upstreamToken"), apiKey: value("apiKey") });
     });
@@ -161,6 +166,9 @@ export function StartPanel() {
       else await invoke("stop_gateway", { instanceId: confirmId });
     });
   }
+
+  if (connected && client) return <ClientConnection key={connected.instance_id} data={connected}
+    initial={client} clientModel={clientModel} navigate={navigate} refresh={refresh} onBack={() => setClient(undefined)}/>;
 
   return <>
     <section className="signal" data-active={ready}>
@@ -185,7 +193,7 @@ export function StartPanel() {
         if (event.key === "Escape" && !pending) { event.preventDefault(); setConfirmId(undefined); }
       }}>
       <h2 id="stop-title">停止本机网关？</h2>
-      <p>停止接收新请求，最多等待 30 秒让当前请求完成。再次启动时需要重新填写临时配置。</p>
+      <p>最多等待 30 秒让当前请求完成。停止后会清除本次添加的账户、临时凭据和附加密钥。</p>
       <div>
         <button className="action" autoFocus disabled={pending} onClick={() => setConfirmId(undefined)}>取消</button>
         <button className="action danger" disabled={pending} onClick={stop}>确认停止</button>
@@ -193,132 +201,6 @@ export function StartPanel() {
     </section>}
     {!data && <Feedback error={error}/>}
     {data?.state === "stopped" && <SetupFields needs={data.needs} start={start} pending={pending} model={data.model}/>}
-    {connected && !confirm && <ClientConnection key={connected.instance_id} data={connected} refresh={refresh}/>}
-  </>;
-}
-
-function Heading({ title, children, ...props }: {
-  title: string; children?: ReactNode; refresh: () => void; refreshing: boolean;
-}) {
-  return <div className="section-heading page-heading"><h2>{title}</h2>
-    {children}<Refresh label={"刷新" + title} {...props}/></div>;
-}
-
-const outcomes: Record<string, string> = { completed: "已完成", failed: "失败", cancelled: "已取消" };
-const protocols: Record<string, string> = { responses: "Responses", messages: "Messages" };
-
-export function LogsPanel() {
-  const { data, error, refresh, refreshing } = useGateway("logs");
-  const [selectedId, setSelectedId] = useState<string>();
-  const [filter, setFilter] = useState("");
-  const rows = data?.requests.filter(row => !filter || row.outcome === filter);
-  const selected = rows?.find(row => row.id === selectedId) ?? rows?.[0];
-  return <>
-    <Heading title="请求日志" refresh={refresh} refreshing={refreshing}>
-      <select className="filter" aria-label="按结果筛选" value={filter} onChange={event => setFilter(event.target.value)}>
-        <option value="">全部结果</option>
-        {Object.entries(outcomes).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-      </select>
-    </Heading>
-    {!data ? <Feedback error={error}/> : !selected ? <p className="feedback">暂无匹配的请求记录</p> :
-      <div className="log-split">
-        <section>
-          <div className="log-row legend"><span>结束时间</span><span>协议</span><span>耗时</span></div>
-          <div className="log-rows" role="group" aria-label="请求日志" onKeyDown={event => {
-            if (!(event.target instanceof HTMLButtonElement)) return;
-            if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-            event.preventDefault();
-            const sibling = event.key === "ArrowDown" ? event.target.nextElementSibling : event.target.previousElementSibling;
-            if (sibling instanceof HTMLButtonElement) { sibling.focus(); sibling.click(); }
-          }}>
-            {rows?.map(row => <button key={row.id} className="log-row" aria-pressed={selected.id === row.id}
-              tabIndex={selected.id === row.id ? 0 : -1} onClick={() => setSelectedId(row.id)}>
-              <span><i data-outcome={row.outcome} aria-label={outcomes[row.outcome]} role="img" />
-                {row.finished_at_ms ? new Date(row.finished_at_ms).toLocaleTimeString("zh-CN", {hour12:false}) : "—"}</span>
-              <span>{protocols[row.protocol] ?? row.protocol}</span><span>{row.duration_ms} ms</span>
-            </button>)}
-          </div>
-        </section>
-        <section className="log-detail" key={selected.id}>
-          <h3>请求详情</h3>
-          <dl>
-            <div><dt>结果</dt><dd data-outcome={selected.outcome}>{outcomes[selected.outcome] ?? selected.outcome}</dd></div>
-            <div><dt>协议</dt><dd>{protocols[selected.protocol] ?? selected.protocol}</dd></div>
-            <div><dt>模型</dt><dd>{selected.model}</dd></div>
-            {selected.upstream_model && selected.upstream_model !== selected.model &&
-              <div><dt>上游模型</dt><dd>{selected.upstream_model}</dd></div>}
-          </dl>
-          <div className="request-id"><code>{selected.id}</code>
-            <CopyButton compact text={selected.id} label="复制请求 ID" /></div>
-        </section>
-      </div>}
-  </>;
-}
-
-export function UsagePanel() {
-  const { data, error, refresh, refreshing } = useGateway("usage");
-  const reduced = useReducedMotion();
-  const outcomesList = ["completed", "failed", "cancelled"] as const;
-  return <>
-    <Heading title="请求用量" refresh={refresh} refreshing={refreshing}/>
-    {!data ? <Feedback error={error}/> : <div className="usage">
-      <div className="usage-total"><span>本次运行累计请求</span><strong>{data.requests.toLocaleString()}</strong></div>
-      <div className="usage-bar" aria-hidden="true">{outcomesList.map(key =>
-        <motion.i key={key} data-outcome={key} initial={reduced ? false : { width: 0 }}
-          animate={{ width: (data.requests ? data[key] / data.requests * 100 : 0) + "%" }}
-          transition={{ duration: reduced ? 0 : .45 }} />)}</div>
-      <dl className="usage-legend">{outcomesList.map(key => <div key={key}>
-        <dt><i data-outcome={key}/>{outcomes[key]}</dt><dd>{data[key].toLocaleString()}</dd>
-      </div>)}</dl>
-      <div className="token-pair">
-        <section>
-          <h3><ArrowDownLeft size={17}/>输入 Token</h3>
-          <strong>{data.input_reports ? data.input_tokens.toLocaleString() : "—"}</strong>
-          <small>上游已报告 {data.input_reports} 笔</small>
-        </section>
-        <section>
-          <h3><ArrowUpRight size={17}/>输出 Token</h3>
-          <strong>{data.output_reports ? data.output_tokens.toLocaleString() : "—"}</strong>
-          <small>上游已报告 {data.output_reports} 笔</small>
-        </section>
-      </div>
-    </div>}
-  </>;
-}
-
-export function ModelsPanel() {
-  const { data, error, refresh, refreshing } = useGateway("models");
-  const [query, setQuery] = useState("");
-  const details = new Map(data?.details?.map(model => [model.modelId, model]));
-  const entries = Object.entries(data?.mappings ?? {}).filter(([alias, target]) =>
-    [alias, target, details.get(target)?.modelName].join(" ").toLowerCase().includes(query.trim().toLowerCase()));
-  return <>
-    <Heading title="模型" refresh={refresh} refreshing={refreshing}>
-      <label className="search"><Search size={15} />
-        <input aria-label="搜索模型" placeholder="搜索模型或别名" value={query} onChange={event => setQuery(event.target.value)} />
-        {query && <button aria-label="清空搜索" onClick={() => setQuery("")}><X size={15}/></button>}
-      </label>
-    </Heading>
-    {!data ? <Feedback error={error}/> : <>
-      {data.details === null && <p className="note" role="status">暂时无法读取上游模型资料。</p>}
-      {!entries.length && <p className="feedback">未找到匹配的模型</p>}
-      <ul className="models">{entries.map(([alias, target]) => {
-        const model = details.get(target);
-        const limit = model?.tokenLimits?.maxInputTokens;
-        return <li key={alias}>
-          <div className="model-icon"><Layers3 size={19}/></div>
-          <div className="model-description">
-            <h3>{model?.modelName || target}</h3>
-            <code>{alias}{alias !== target && <> → {target}</>}</code>
-            {model?.description && <p>{model.description}</p>}
-          </div>
-          <dl>
-            <div><dt>最大输入</dt><dd>{limit != null ? limit.toLocaleString("zh-CN") + " tokens" : "—"}</dd></div>
-            <div><dt>额度倍率</dt><dd>{model?.rateMultiplier != null ? model.rateMultiplier + "×" : "—"} {model?.rateUnit}</dd></div>
-          </dl>
-          <CopyButton text={alias} label="复制模型 ID" compact/>
-        </li>;
-      })}</ul>
-    </>}
+    {connected && !confirm && <Overview key={connected.instance_id} data={connected} navigate={navigate} connect={setClient}/>}
   </>;
 }

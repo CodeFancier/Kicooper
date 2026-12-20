@@ -1,0 +1,269 @@
+//! UI state for the CLI-backed proxy. No upstream credentials enter the WebView.
+use kicooper::{
+    cli_identity::{self, Identity},
+    cli_proxy::Proxy,
+};
+use serde_json::{json, Value};
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+use tauri::State;
+use tokio::sync::Mutex;
+use uuid::Uuid;
+
+#[derive(Default)]
+pub(crate) struct DesktopProxy(Mutex<Controller>);
+
+#[derive(Default)]
+struct Controller {
+    binary: Option<PathBuf>,
+    identity: Option<Identity>,
+    active: Option<Proxy>,
+    revision: String,
+    notice: Option<String>,
+    changed: bool,
+    last_read: Option<Instant>,
+    last_check_ms: Option<u128>,
+}
+
+impl Controller {
+    async fn shutdown(&mut self) {
+        if let Some(proxy) = self.active.take() {
+            proxy.stop().await;
+        }
+        self.last_check_ms = None;
+        self.revision = Uuid::new_v4().to_string();
+    }
+
+    async fn scan(&mut self) {
+        let binary = cli_identity::locate();
+        let (identity, notice) = match binary.as_deref() {
+            None => (None, Some("未找到 Kiro CLI，请先安装官方 CLI".to_owned())),
+            Some(path) => match cli_identity::read(path).await {
+                Ok(Some(account)) if account.identifiable() => (Some(account), None),
+                Ok(Some(account)) => (
+                    Some(account),
+                    Some("CLI 暂未返回账户标识，请检查网络后重试".into()),
+                ),
+                Ok(None) => (None, Some("请在终端完成 kiro-cli login".into())),
+                Err(e) => (None, Some(e.into())),
+            },
+        };
+        let different = self.binary != binary || self.identity != identity;
+        if different || self.active.as_ref().is_some_and(|p| !p.running()) {
+            if self.active.is_some() || self.identity.is_some() {
+                self.changed = true;
+            }
+            self.shutdown().await;
+        }
+        self.binary = binary;
+        self.identity = identity;
+        self.notice = notice;
+        self.last_read = Some(Instant::now());
+    }
+
+    async fn check(&mut self) -> Result<(), String> {
+        let proxy = self.active.as_ref().ok_or("请先启动 CLI 代理")?;
+        let start = Instant::now();
+        let models: Value = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(3))
+            .build()
+            .map_err(|_| "无法创建本机连接")?
+            .get(format!("http://{}/v1/models", proxy.addr))
+            .bearer_auth(proxy.local_key())
+            .send()
+            .await
+            .map_err(|_| "连接本机代理失败")?
+            .error_for_status()
+            .map_err(|_| "本机代理鉴权失败")?
+            .json()
+            .await
+            .map_err(|_| "模型清单格式异常")?;
+        if models["data"][0]["id"] != "kiro-default" {
+            return Err("未找到 CLI 默认模型".into());
+        }
+        self.last_check_ms = Some(start.elapsed().as_millis());
+        Ok(())
+    }
+
+    fn view(&self) -> Value {
+        let identity = self.identity.as_ref();
+        let account = identity.map(|a| json!({"provider":a.provider,"email":a.email}));
+        let state = if self.binary.is_none() {
+            "missing"
+        } else if identity.is_none() {
+            "signed_out"
+        } else if !identity.is_some_and(Identity::identifiable) {
+            "unknown"
+        } else if self.changed {
+            "changed"
+        } else if self.active.is_some() {
+            "running"
+        } else {
+            "ready"
+        };
+        json!({"state":state,"identity":account,"revision":self.revision,"notice":self.notice,
+            "service": self.active.as_ref().map(Proxy::snapshot), "checked_ms":self.last_check_ms})
+    }
+
+    async fn execute(
+        &mut self,
+        action: &str,
+        revision: Option<&str>,
+        port: Option<u16>,
+    ) -> Result<Value, String> {
+        if !matches!(action, "status" | "scan") && revision != Some(self.revision.as_str()) {
+            return Err("代理状态已变化，请刷新后重试".into());
+        }
+        match action {
+            "status" => {
+                let interval = if self.active.is_some() { 30 } else { 60 };
+                if self
+                    .last_read
+                    .is_none_or(|t| t.elapsed() >= Duration::from_secs(interval))
+                {
+                    self.scan().await;
+                }
+            }
+            "scan" => self.scan().await,
+            "stop" => self.shutdown().await,
+            "start" => {
+                self.scan().await;
+                if self.active.is_some() || revision != Some(self.revision.as_str()) {
+                    return Ok(self.view());
+                }
+                let Some(binary) = self.binary.clone() else {
+                    return Ok(self.view());
+                };
+                let Some(account) = self.identity.clone().filter(Identity::identifiable) else {
+                    return Ok(self.view());
+                };
+                let port = port.unwrap_or(8337);
+                if port < 1024 {
+                    return Err("请使用 1024 至 65535 之间的端口".into());
+                }
+                let proxy = Proxy::start(binary, account, port)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                self.active = Some(proxy);
+                self.changed = false;
+                self.revision = Uuid::new_v4().to_string();
+                if let Err(error) = self.check().await {
+                    self.shutdown().await;
+                    return Err(error);
+                }
+            }
+            "check" => self.check().await?,
+            _ => return Err("未知代理操作".into()),
+        }
+        if self.active.as_ref().is_some_and(|p| !p.running()) {
+            self.changed = true;
+            self.shutdown().await;
+        }
+        Ok(self.view())
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn proxy_action(
+    state: State<'_, DesktopProxy>,
+    action: String,
+    revision: Option<String>,
+    port: Option<u16>,
+) -> Result<Value, String> {
+    state
+        .0
+        .lock()
+        .await
+        .execute(&action, revision.as_deref(), port)
+        .await
+}
+
+#[tauri::command]
+pub(crate) async fn proxy_secret(
+    state: State<'_, DesktopProxy>,
+    revision: String,
+) -> Result<String, String> {
+    let controller = state.0.lock().await;
+    controller
+        .active
+        .as_ref()
+        .filter(|proxy| proxy.running() && revision == controller.revision)
+        .map(|proxy| proxy.local_key().to_owned())
+        .ok_or_else(|| "当前接入密钥已失效".into())
+}
+
+/// Only invoked by an explicit Send gesture. Do not hold the controller lock
+/// while waiting: the user must be able to stop the agent in flight.
+#[tauri::command]
+pub(crate) async fn proxy_text(
+    state: State<'_, DesktopProxy>,
+    revision: String,
+    model: String,
+    text: String,
+) -> Result<String, String> {
+    if text.trim().is_empty() || text.len() > 65536 {
+        return Err("请输入 1 至 65536 字节的文本".into());
+    }
+    let request = {
+        let controller = state.0.lock().await;
+        let proxy = controller
+            .active
+            .as_ref()
+            .filter(|p| p.running() && controller.revision == revision)
+            .ok_or("代理已变化，请重新确认账户")?;
+        reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
+            .timeout(Duration::from_secs(350))
+            .build()
+            .map_err(|_| "无法连接本机代理")?
+            .post(format!("http://{}/v1/responses", proxy.addr))
+            .bearer_auth(proxy.local_key())
+            .json(&json!({"model":model,"input":text,"stream":false,"store":false}))
+    };
+    let response = request
+        .send()
+        .await
+        .map_err(|_| "本机请求已中断，未自动重试")?;
+    let result: Value = response.json().await.map_err(|_| "代理响应格式异常")?;
+    if state.0.lock().await.revision != revision {
+        return Err("会话已切换，已丢弃之前的回复".into());
+    }
+    if let Some(answer) = result["output"][0]["content"][0]["text"].as_str() {
+        return Ok(answer.to_owned());
+    }
+    Err(match result["error"]["message"].as_str() {
+        Some("Kiro CLI tool use and client operations are disabled") => {
+            "该请求需要工具，文本代理已拦截"
+        }
+        Some("unknown CLI model") => "所选模型不可用，请重新连接或使用默认模型",
+        Some("Kiro CLI timeout") => "Kiro CLI 响应超时，未自动重试",
+        _ => "未获得文本回复，请检查 CLI 登录、模型和最近活动",
+    }
+    .into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn stale_window_cannot_stop_or_restart_a_new_instance() {
+        let mut c = Controller {
+            revision: "second".into(),
+            ..Controller::default()
+        };
+        for action in ["stop", "start", "check"] {
+            assert!(c.execute(action, Some("first"), None).await.is_err());
+        }
+        assert_eq!(c.revision, "second");
+        let v = c.execute("stop", Some("second"), None).await.unwrap();
+        assert_ne!(v["revision"], "second");
+        assert!(v["service"].is_null() && v.get("key").is_none());
+    }
+}

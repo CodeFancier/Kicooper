@@ -1,5 +1,10 @@
+mod accounts;
+pub mod acp;
 mod catalog;
+pub mod cli_identity;
+pub mod cli_proxy;
 mod discovery;
+mod keys;
 mod output;
 mod request;
 mod upstream;
@@ -42,8 +47,7 @@ const ANTHROPIC_VERSION: &str = "2023-06-01";
 struct Service {
     client: reqwest::Client,
     upstream: reqwest::Url,
-    token: String,
-    profile: Option<String>,
+    accounts: Mutex<accounts::Pool>,
     model: String,
     catalog: Mutex<catalog::Catalog>,
     instance: String,
@@ -52,6 +56,7 @@ struct Service {
     capacity: usize,
     drain: watch::Sender<bool>,
     metrics: Mutex<Metrics>,
+    keys: Mutex<keys::Store>,
 }
 type Shared = Arc<Service>;
 
@@ -65,27 +70,70 @@ struct Metrics {
     output_tokens: u64,
     input_reports: u64,
     output_reports: u64,
+    credits: Option<f64>,
+    credit_reports: u64,
+}
+
+enum Outcome {
+    Cancelled,
+    Completed,
+    Failed(&'static str),
+}
+
+impl Outcome {
+    fn stream_failure(error: &str) -> Self {
+        // Only expose stable categories to the admin API, never upstream error text.
+        let reason = match error {
+            "upstream idle timeout" | "Kiro CLI timeout" => "timeout",
+            "Kiro CLI authentication required; run kiro-cli login" => "upstream_auth",
+            "Kiro CLI tool use and client operations are disabled" => "tool_denied",
+            "Kiro CLI connection interrupted" => "interrupted",
+            "upstream connection interrupted"
+            | "truncated upstream frame"
+            | "upstream closed without a stop reason" => "interrupted",
+            _ => "protocol",
+        };
+        Self::Failed(reason)
+    }
 }
 
 struct Active {
     service: Shared,
     _permit: OwnedSemaphorePermit,
     start: Instant,
-    model: String,
+    output: Output,
     upstream_model: String,
-    protocol: &'static str,
-    outcome: &'static str,
-    tokens: (Option<u64>, Option<u64>),
+    account: accounts::Selection,
+    outcome: Outcome,
+    key: keys::Identity,
 }
 impl Drop for Active {
     fn drop(&mut self) {
+        self.service
+            .accounts
+            .lock()
+            .unwrap()
+            .finish(&self.account, &self.outcome);
         let mut metrics = self.service.metrics.lock().unwrap();
-        match self.outcome {
-            "completed" => metrics.completed += 1,
-            "failed" => metrics.failed += 1,
-            _ => metrics.cancelled += 1,
-        }
-        let (input, output) = self.tokens;
+        let (outcome, failure_reason) = match self.outcome {
+            Outcome::Completed => {
+                metrics.completed += 1;
+                ("completed", None)
+            }
+            Outcome::Failed(reason) => {
+                metrics.failed += 1;
+                ("failed", Some(reason))
+            }
+            Outcome::Cancelled => {
+                metrics.cancelled += 1;
+                ("cancelled", None)
+            }
+        };
+        let protocol = match self.output.protocol {
+            Protocol::Messages => "messages",
+            Protocol::Responses => "responses",
+        };
+        let (input, output) = self.output.token_usage();
         if let Some(n) = input {
             metrics.input_reports += 1;
             metrics.input_tokens = metrics.input_tokens.saturating_add(n);
@@ -94,13 +142,20 @@ impl Drop for Active {
             metrics.output_reports += 1;
             metrics.output_tokens = metrics.output_tokens.saturating_add(n);
         }
+        if let Some(credits) = self.output.credits {
+            metrics.credit_reports += 1;
+            *metrics.credits.get_or_insert(0.0) += credits;
+        }
         if metrics.recent.len() == 100 {
             metrics.recent.pop_back();
         }
         metrics.recent.push_front(json!({
-            "id": Uuid::new_v4().to_string(), "model": self.model, "upstream_model": self.upstream_model, "protocol": self.protocol,
+            "id": Uuid::new_v4().to_string(), "model": self.output.model, "upstream_model": self.upstream_model, "protocol": protocol,
             "finished_at_ms": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64,
-            "duration_ms": self.start.elapsed().as_millis() as u64, "outcome": self.outcome,
+            "duration_ms": self.start.elapsed().as_millis() as u64, "outcome": outcome,
+            "failure_reason": failure_reason, "credits": self.output.credits,
+            "account_id": self.account.id, "account_name": self.account.name,
+            "key_id": self.key.id, "key_name": self.key.name,
             "input_tokens": input, "output_tokens": output
         }));
     }
@@ -121,25 +176,32 @@ fn error_response(p: Protocol, status: StatusCode, msg: &str) -> Response {
     };
     (status, Json(body)).into_response()
 }
-async fn authenticate(
-    State((key, admin)): State<(Arc<str>, bool)>,
-    req: Request,
-    next: Next,
-) -> Response {
+#[derive(Clone)]
+enum Auth {
+    Admin(Arc<str>),
+    Client(Shared),
+}
+
+async fn authenticate(State(auth): State<Auth>, mut req: Request, next: Next) -> Response {
     let headers = req.headers();
     let bearer = headers
         .get(header::AUTHORIZATION)
         .and_then(|h| h.to_str().ok())
         .and_then(|s| s.strip_prefix("Bearer "));
-    let api_key = if !admin {
-        headers.get("x-api-key").and_then(|h| h.to_str().ok())
-    } else {
-        None
+    let authorized = match auth {
+        Auth::Admin(key) => bearer.is_some_and(|s| bool::from(s.as_bytes().ct_eq(key.as_bytes()))),
+        Auth::Client(s) => {
+            let token = bearer.or_else(|| headers.get("x-api-key").and_then(|h| h.to_str().ok()));
+            let key = token.and_then(|t| s.keys.lock().unwrap().authenticate(t));
+            if let Some(key) = key {
+                req.extensions_mut().insert(key);
+                true
+            } else {
+                false
+            }
+        }
     };
-    if !bearer
-        .or(api_key)
-        .is_some_and(|s| bool::from(s.as_bytes().ct_eq(key.as_bytes())))
-    {
+    if !authorized {
         let protocol = if req.uri().path() == MESSAGES_PATH {
             Protocol::Messages
         } else {
@@ -196,7 +258,10 @@ fn validate(p: Protocol, req: &Value) -> Result<bool, std::borrow::Cow<'static, 
         .map(|v| v.as_bool().ok_or("invalid stream flag".into()))
         .unwrap_or(Ok(false))
 }
-async fn generate(s: Shared, p: Protocol, request: Request) -> Response {
+async fn generate(s: Shared, p: Protocol, mut request: Request) -> Response {
+    let Some(key) = request.extensions_mut().remove::<keys::Identity>() else {
+        return error_response(p, StatusCode::UNAUTHORIZED, "invalid access token");
+    };
     let permit = match s.permits.clone().try_acquire_owned() {
         Ok(v) => v,
         Err(_) => {
@@ -231,7 +296,7 @@ async fn generate(s: Shared, p: Protocol, request: Request) -> Response {
         Ok(v) => v,
         Err(e) => return error_response(p, StatusCode::BAD_REQUEST, &e),
     };
-    let mut payload = match request::payload(p, &req, &target, s.profile.as_deref()) {
+    let mut payload = match request::payload(p, &req, &target) {
         Ok(v) => v,
         Err(e) => return error_response(p, StatusCode::BAD_REQUEST, e),
     };
@@ -241,24 +306,32 @@ async fn generate(s: Shared, p: Protocol, request: Request) -> Response {
     {
         payload["inferenceConfig"] = json!({"maxTokens":limit});
     }
+    // A key may have been disabled or revoked while we waited for the body.
+    if !s.keys.lock().unwrap().enabled(&key) {
+        return error_response(p, StatusCode::UNAUTHORIZED, "invalid access token");
+    }
+    let account = match s.accounts.lock().unwrap().acquire() {
+        Ok(account) => account,
+        Err(message) => return error_response(p, StatusCode::SERVICE_UNAVAILABLE, message),
+    };
+    if let Some(profile) = &account.credentials.profile {
+        payload["profileArn"] = profile.as_str().into();
+    }
     let mut active = Active {
         _permit: permit,
-        model: model.to_owned(),
+        output: Output::new(p, model.to_owned()),
         upstream_model: target,
+        account,
         service: s.clone(),
         start: Instant::now(),
-        outcome: "cancelled",
-        tokens: (None, None),
-        protocol: if p == Protocol::Messages {
-            "messages"
-        } else {
-            "responses"
-        },
+        outcome: Outcome::Cancelled,
+        key,
     };
+    s.keys.lock().unwrap().record(&active.key);
     let send = s
         .client
         .post(s.upstream.clone())
-        .bearer_auth(&s.token)
+        .bearer_auth(&active.account.credentials.token)
         .header(
             "x-amz-target",
             "AmazonCodeWhispererStreamingService.GenerateAssistantResponse",
@@ -270,7 +343,13 @@ async fn generate(s: Shared, p: Protocol, request: Request) -> Response {
     let response = match tokio::time::timeout(Duration::from_secs(30), send).await {
         Ok(Ok(r)) if r.status().is_success() => r,
         Ok(Ok(r)) => {
-            active.outcome = "failed";
+            active.outcome = Outcome::Failed(match r.status() {
+                StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => "upstream_auth",
+                StatusCode::TOO_MANY_REQUESTS => "rate_limited",
+                StatusCode::REQUEST_TIMEOUT | StatusCode::GATEWAY_TIMEOUT => "timeout",
+                status if status.is_server_error() => "unavailable",
+                _ => "rejected",
+            });
             let code = if r.status() == StatusCode::TOO_MANY_REQUESTS {
                 r.status()
             } else {
@@ -285,31 +364,53 @@ async fn generate(s: Shared, p: Protocol, request: Request) -> Response {
             }
             return resp;
         }
-        Ok(Err(_)) => {
-            active.outcome = "failed";
+        Ok(Err(err)) => {
+            active.outcome = Outcome::Failed(if err.is_timeout() {
+                "timeout"
+            } else {
+                "unavailable"
+            });
             return error_response(p, StatusCode::BAD_GATEWAY, "upstream unavailable");
         }
         Err(_) => {
-            active.outcome = "failed";
+            active.outcome = Outcome::Failed("timeout");
             return error_response(p, StatusCode::GATEWAY_TIMEOUT, "upstream header timeout");
         }
     };
-    let mut events = Box::pin(upstream::events(response));
-    let mut output = Output::new(p, model.to_owned());
+    deliver(active, stream, upstream::events(response)).await
+}
+
+// Keep the outward SSE sequence, errors and JSON envelopes identical across transports.
+trait Turn: Send + 'static {
+    fn parts(&mut self) -> (&mut Output, &mut Outcome);
+}
+
+impl Turn for Active {
+    fn parts(&mut self) -> (&mut Output, &mut Outcome) {
+        (&mut self.output, &mut self.outcome)
+    }
+}
+
+async fn deliver(
+    mut active: impl Turn,
+    stream: bool,
+    events: impl futures_util::Stream<Item = request::Checked<upstream::Event>> + Send + 'static,
+) -> Response {
+    let mut events = Box::pin(events);
     if stream {
         let body = async_stream::stream! {
             let mut active = active;
+            let (output, outcome) = active.parts();
             let start = output.start();
             yield wire(output.number(start));
             while let Some(event) = events.next().await {
                 let batch = event.and_then(|event| output.accept(event));
-                active.tokens = output.token_usage();
                 match batch {
                     Ok(batch) => for value in batch {
                         yield wire(output.number(value));
                     },
                     Err(error) => {
-                        active.outcome = "failed";
+                        *outcome = Outcome::stream_failure(error);
                         let failure = output.failed(error);
                         yield wire(output.number(failure));
                         return;
@@ -318,11 +419,11 @@ async fn generate(s: Shared, p: Protocol, request: Request) -> Response {
             }
             match output.finish() {
                 Ok((batch, _)) => {
-                    active.outcome = "completed";
+                    *outcome = Outcome::Completed;
                     for value in batch { yield wire(output.number(value)); }
                 }
                 Err(error) => {
-                    active.outcome = "failed";
+                    *outcome = Outcome::stream_failure(error);
                     let failure = output.failed(error);
                     yield wire(output.number(failure));
                 }
@@ -337,22 +438,22 @@ async fn generate(s: Shared, p: Protocol, request: Request) -> Response {
         )
             .into_response();
     }
+    let (output, outcome) = active.parts();
     while let Some(event) = events.next().await {
         let batch = event.and_then(|e| output.accept(e));
-        active.tokens = output.token_usage();
         if let Err(e) = batch {
-            active.outcome = "failed";
-            return error_response(p, StatusCode::BAD_GATEWAY, e);
+            *outcome = Outcome::stream_failure(e);
+            return error_response(output.protocol, StatusCode::BAD_GATEWAY, e);
         }
     }
     match output.finish() {
         Ok((_, body)) => {
-            active.outcome = "completed";
+            *outcome = Outcome::Completed;
             Json(body).into_response()
         }
         Err(e) => {
-            active.outcome = "failed";
-            error_response(p, StatusCode::BAD_GATEWAY, e)
+            *outcome = Outcome::stream_failure(e);
+            error_response(output.protocol, StatusCode::BAD_GATEWAY, e)
         }
     }
 }
@@ -399,24 +500,59 @@ async fn models(State(s): State<Shared>) -> Json<Value> {
 }
 
 async fn model_details(State(s): State<Shared>) -> Json<Value> {
-    let request =
-        catalog::upstream_model_details(&s.client, &s.upstream, &s.token, s.profile.as_deref());
-    let details = tokio::time::timeout(Duration::from_secs(9), request)
-        .await
-        .ok()
-        .flatten();
-    Json(json!({ "mappings": s.catalog.lock().unwrap().entries(), "details": details }))
+    let credentials = s.accounts.lock().unwrap().model_credentials();
+    let details = match credentials {
+        Some(credentials) => {
+            catalog::upstream_model_details(
+                &s.client,
+                &s.upstream,
+                &credentials.token,
+                credentials.profile.as_deref(),
+            )
+            .await
+        }
+        None => Err("没有可用的调度账户"),
+    };
+    Json(json!({
+        "instance_id": s.instance, "model_actions": true, "default_model": s.model,
+        "mappings": s.catalog.lock().unwrap().entries(),
+        "details": details.as_ref().ok(), "catalog_error": details.as_ref().err()
+    }))
 }
 
 async fn set_model(State(s): State<Shared>, Json(req): Json<Value>) -> Response {
     let (Some(alias), Some(target)) = (req["alias"].as_str(), req["target"].as_str()) else {
         return (StatusCode::BAD_REQUEST, "请填写模型 ID").into_response();
     };
+    if !req["instance_id"].is_null() && req["instance_id"] != s.instance {
+        return (StatusCode::CONFLICT, "网关实例已切换").into_response();
+    }
+    if s.permits.is_closed() {
+        return (StatusCode::SERVICE_UNAVAILABLE, "网关正在停止").into_response();
+    }
+    let flag = |name: &str| req.get(name).map_or(Some(false), Value::as_bool);
+    let change = match (flag("create_only"), flag("remove")) {
+        (Some(false), Some(false)) => catalog::Change::Save,
+        (Some(true), Some(false)) => catalog::Change::Enable,
+        (Some(false), Some(true)) => catalog::Change::Disable,
+        _ => return (StatusCode::BAD_REQUEST, "模型操作无效").into_response(),
+    };
+    if change != catalog::Change::Save && req["instance_id"].is_null() {
+        return (StatusCode::BAD_REQUEST, "缺少网关实例信息").into_response();
+    }
     let alias = alias.to_owned();
     let target = target.to_owned();
-    match tokio::task::spawn_blocking(move || s.catalog.lock().unwrap().set(&alias, &target)).await
-    {
-        Ok(Ok(())) => Json(json!({"saved":true})).into_response(),
+    let result = tokio::task::spawn_blocking(move || {
+        let mut catalog = s.catalog.lock().unwrap();
+        catalog.update(change, &alias, &target)?;
+        Ok::<_, std::io::Error>(json!({"saved":true, "mappings":catalog.entries()}))
+    })
+    .await;
+    match result {
+        Ok(Ok(snapshot)) => Json(snapshot).into_response(),
+        Ok(Err(e)) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            (StatusCode::CONFLICT, "模型映射已更改，请刷新后重试").into_response()
+        }
         Ok(Err(e)) if e.kind() == std::io::ErrorKind::InvalidInput => {
             (StatusCode::BAD_REQUEST, e.to_string()).into_response()
         }
@@ -427,7 +563,7 @@ async fn status(State(s): State<Shared>) -> Json<Value> {
     Json(
         json!({"api_version":1,"instance_id":s.instance,"state":if s.permits.is_closed(){"draining"}else{"ready"},
         "active_requests":s.capacity-s.permits.available_permits(),"data_url":format!("http://{}",s.addr),
-        "model":s.model, "model_mappings":s.catalog.lock().unwrap().entries(), "config_revision":1,"upstream_check":{"outcome":"unchecked"}}),
+        "model":s.model, "model_actions":true, "model_mappings":s.catalog.lock().unwrap().entries(), "config_revision":1,"upstream_check":{"outcome":"unchecked"}}),
     )
 }
 fn drain_service(s: &Service) {
@@ -452,7 +588,8 @@ async fn usage(State(s): State<Shared>) -> Json<Value> {
         "requests": m.completed + m.failed + m.cancelled, "completed": m.completed,
         "failed": m.failed, "cancelled": m.cancelled,
         "input_tokens": m.input_tokens, "output_tokens": m.output_tokens,
-        "input_reports": m.input_reports, "output_reports": m.output_reports
+        "input_reports": m.input_reports, "output_reports": m.output_reports,
+        "credits": m.credits, "credit_reports": m.credit_reports
     }))
 }
 
@@ -485,6 +622,48 @@ pub struct RunningGateway {
     pub admin_addr: SocketAddr,
     pub instance_id: String,
     pub task: tokio::task::JoinHandle<Result<(), GatewayError>>,
+}
+
+fn upstream_connection(url: &str) -> Result<(reqwest::Url, reqwest::Client), &'static str> {
+    let upstream = reqwest::Url::parse(url).map_err(|_| "请输入完整的 Kiro 生成端点")?;
+    if !upstream.username().is_empty() || upstream.password().is_some() {
+        return Err("Kiro 生成端点不能包含用户名或密码");
+    }
+    let local = matches!(
+        upstream.host_str(),
+        Some("localhost" | "127.0.0.1" | "[::1]")
+    );
+    if !(upstream.scheme() == "https" || upstream.scheme() == "http" && local) {
+        return Err("Kiro 生成端点必须使用 HTTPS，本机回环地址可使用 HTTP");
+    }
+    let client = reqwest::Client::builder();
+    let client = if local { client.no_proxy() } else { client };
+    let client = client
+        .retry(reqwest::retry::never())
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(300))
+        .build()
+        .map_err(|_| "无法初始化上游连接")?;
+    Ok((upstream, client))
+}
+
+/// Fetch the upstream model catalogue before starting either gateway listener.
+pub async fn discover_models(
+    upstream_url: &str,
+    upstream_token: &str,
+) -> Result<Vec<Value>, String> {
+    if upstream_token.trim().is_empty() || upstream_token.chars().any(char::is_control) {
+        return Err("请输入有效的上游访问令牌".into());
+    }
+    let (upstream, client) = upstream_connection(upstream_url)?;
+    let profile = env::var("KICOOPER_PROFILE_ARN").ok();
+    let models =
+        catalog::upstream_model_details(&client, &upstream, upstream_token, profile.as_deref())
+            .await?;
+    if models.is_empty() {
+        return Err("上游未返回可用模型，请检查账户的模型权限".into());
+    }
+    Ok(models)
 }
 
 async fn listen(key: &str, default: u16) -> Result<TcpListener, GatewayError> {
@@ -520,13 +699,7 @@ pub async fn start(
     if api == admin {
         return Err("use distinct data and admin tokens".into());
     }
-    let upstream = reqwest::Url::parse(&upstream_url)?;
-    let local = upstream
-        .host_str()
-        .is_some_and(|s| matches!(s, "localhost" | "127.0.0.1" | "[::1]"));
-    if !(upstream.scheme() == "https" || upstream.scheme() == "http" && local) {
-        return Err("upstream requires HTTPS or loopback HTTP".into());
-    }
+    let (upstream, client) = upstream_connection(&upstream_url)?;
     let data_listener = listen("KICOOPER_PORT", 8317).await?;
     let admin_listener = listen("KICOOPER_ADMIN_PORT", 8318).await?;
     let addr = data_listener.local_addr()?;
@@ -535,17 +708,13 @@ pub async fn start(
     if !(1..=1024).contains(&capacity) {
         return Err("concurrency must be between 1 and 1024".into());
     }
-    let client = reqwest::Client::builder();
-    let client = if local { client.no_proxy() } else { client };
     let s = Arc::new(Service {
-        client: client
-            .retry(reqwest::retry::never())
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(300))
-            .build()?,
+        client,
         upstream,
-        token: upstream_token,
-        profile: env::var("KICOOPER_PROFILE_ARN").ok(),
+        accounts: Mutex::new(accounts::Pool::new(
+            upstream_token,
+            env::var("KICOOPER_PROFILE_ARN").ok(),
+        )?),
         catalog: Mutex::new(catalog::Catalog::new(model.clone(), models_file)?),
         model,
         instance: Uuid::new_v4().to_string(),
@@ -553,6 +722,7 @@ pub async fn start(
         capacity,
         permits: Arc::new(Semaphore::new(capacity)),
         metrics: Mutex::default(),
+        keys: Mutex::new(keys::Store::new(api)),
         drain: signal,
     });
     let data = Router::new()
@@ -561,7 +731,7 @@ pub async fn start(
         .route(MODELS_PATH, get(models))
         .layer(DefaultBodyLimit::max(4 * 1024 * 1024))
         .layer(middleware::from_fn_with_state(
-            (Arc::<str>::from(api), false),
+            Auth::Client(s.clone()),
             authenticate,
         ))
         .with_state(s.clone())
@@ -570,10 +740,15 @@ pub async fn start(
         .route("/admin/v1/status", get(status))
         .route("/admin/v1/drain", post(drain))
         .route("/admin/v1/models", get(model_details).post(set_model))
+        .route(
+            "/admin/v1/accounts",
+            get(accounts::list).post(accounts::change),
+        )
         .route("/admin/v1/usage", get(usage))
+        .route("/admin/v1/keys", get(keys::list).post(keys::update))
         .route("/admin/v1/requests", get(requests))
         .layer(middleware::from_fn_with_state(
-            (Arc::<str>::from(admin), true),
+            Auth::Admin(Arc::from(admin)),
             authenticate,
         ))
         .with_state(s.clone());

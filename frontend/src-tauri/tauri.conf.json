@@ -13,9 +13,9 @@
     "windows": [
       {
         "label": "main",
-        "title": "Kicooper",
-        "width": 504,
-        "height": 108,
+        "title": "Kiro Proxy",
+        "width": 440,
+        "height": 600,
         "decorations": false,
         "transparent": true,
         "shadow": false,

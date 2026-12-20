@@ -1,11 +1,11 @@
 // Adapted from Bencho’s Magnifying dock (MIT). https://bencho.dev/licence
 import { useRef, useState } from "react";
-import { ChartNoAxesColumn, Layers3, Radio, Logs, UserRound, GripVertical, type LucideIcon } from "lucide-react";
+import { ChartNoAxesColumn, Layers3, Radio, Logs, UsersRound, KeyRound, GripVertical, type LucideIcon } from "lucide-react";
 import { motion } from "framer-motion";
 
 import brandLogo from "../assets/kicooper-logo-transparent.png";
 
-export type Section = "start" | "models" | "logs" | "usage" | "you";
+export type Section = "start" | "models" | "logs" | "usage" | "you" | "keys";
 type Item = { key: Section; label: string; Icon: LucideIcon };
 
 export const DOCK: Item[] = [
@@ -13,7 +13,8 @@ export const DOCK: Item[] = [
   { key: "models", label: "模型", Icon: Layers3 },
   { key: "logs", label: "日志", Icon: Logs },
   { key: "usage", label: "用量", Icon: ChartNoAxesColumn },
-  { key: "you", label: "账户", Icon: UserRound },
+  { key: "you", label: "账户", Icon: UsersRound },
+  { key: "keys", label: "密钥", Icon: KeyRound },
 ];
 
 /* ══ dock, distance based magnification ═══════════════════

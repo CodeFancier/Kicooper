@@ -1,0 +1,48 @@
+.routing-box, .secret-box, .access-editor, .key-editor {
+  padding: 15px 17px;
+  border-radius: 15px;
+  background: var(--layer);
+  animation: appear .22s var(--ease);
+}
+.routing-box .section-heading { margin: 0; justify-content: space-between; }
+.routing-box h3, .access-detail h3, .route-picker, .access-buttons,
+.access-confirm, .secret-box > div { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
+.route-picker { position: relative; max-width: min(300px,100%); }
+.route-picker select {
+  min-width: 0;
+  padding: 7px 32px 7px 12px;
+  appearance: none;
+  font-size: .8125rem;
+  background: var(--paper);
+  border-radius: 10px;
+  box-shadow: 0 1px 3px #0001;
+  text-overflow: ellipsis;
+}
+.route-picker svg { position: absolute; right: 11px; pointer-events: none; }
+.routing-box .note { margin-top: 6px; }
+.access-list { margin-top: 10px; font-variant-numeric: tabular-nums; }
+.access-list li { display: flex; gap: 12px; align-items: center; padding: 16px 0; animation: appear .2s var(--ease); }
+.access-list li + li { border-top: 1px solid var(--line); }
+.access-list li:last-child { padding-bottom: 1px; }
+.access-icon { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 12px; flex: none; }
+.access-icon, .access-detail small { background: var(--layer); color: var(--muted); }
+.access-list [data-state=ready] { background: var(--tint); color: var(--green); }
+.access-list :is([data-state=cooldown],[data-state=needs_token]) { color: var(--danger); }
+.access-detail { min-width: 0; flex: 1; overflow-wrap: anywhere; }
+.access-detail p, .access-detail small { font-size: .75rem; }
+.access-detail p { margin-top: 4px; color: var(--muted); }
+.access-detail small { border-radius: 6px; padding: 2px 6px; font-weight: 500; }
+.access-buttons .action { min-height: 32px; padding: 0 10px; }
+.access-buttons .icon:hover { color: var(--danger); }
+.access-editor h2 { overflow-wrap: anywhere; }
+.access-editor :is(.full-field, .note) { grid-column: 1/-1; }
+.access-editor .setup-actions { justify-content: flex-end; }
+.key-editor { grid-template-columns: minmax(0,1fr) auto auto; align-items: end; gap: 9px; }
+.secret-box { overflow-wrap: anywhere; }
+.secret-box code { display: block; padding: 15px 0; font-size: .8125rem; }
+@media (max-width: 560px) {
+  .access-list li { flex-wrap: wrap; }
+  .access-buttons { width: 100%; padding-left: 48px; }
+  .key-editor { grid-template-columns: 1fr 1fr; }
+  .key-editor label { grid-column: 1 / -1; }
+}

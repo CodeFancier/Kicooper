@@ -19,9 +19,9 @@ enum Block {
     },
 }
 pub struct Output {
-    protocol: Protocol,
+    pub(super) protocol: Protocol,
     id: String,
-    model: String,
+    pub(super) model: String,
     created: u64,
     seq: u64,
     open: Option<Block>,
@@ -29,6 +29,7 @@ pub struct Output {
     calls: HashSet<String>,
     reason: Option<&'static str>,
     usage: TokenUsage,
+    pub(super) credits: Option<f64>,
     bytes: usize,
 }
 fn id(prefix: &str) -> String {
@@ -54,6 +55,7 @@ impl Output {
             calls: HashSet::new(),
             reason: None,
             usage: TokenUsage::default(),
+            credits: None,
             bytes: 0,
         }
     }
@@ -225,8 +227,16 @@ impl Output {
                     self.close(&mut out)?;
                 }
             }
-            Event::Metadata { reason, usage } => {
+            Event::Metadata {
+                reason,
+                usage,
+                credits,
+            } => {
                 self.usage.merge(usage);
+                // Metering reports deltas even when two consecutive values are identical.
+                if let Some(amount) = credits {
+                    *self.credits.get_or_insert(0.0) += amount;
+                }
                 if let Some(r) = reason {
                     if self.reason.is_some() || matches!(self.open, Some(Block::Tool { .. })) {
                         return Err("unexpected stop or unfinished tool");

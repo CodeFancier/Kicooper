@@ -5,6 +5,7 @@ import { preview, savePreviewModel } from "./gatewayPreview";
 
 type Props = {
   client: "codex" | "claude";
+  instanceId: string;
   model: string;
   mappings: Record<string, string>;
   ready: boolean;
@@ -12,7 +13,7 @@ type Props = {
   refresh: () => void;
 };
 
-export function ModelSettings({ model, mappings, ready, select, refresh }: Omit<Props, "client">) {
+export function ModelSettings({ model, mappings, ready, select, refresh, instanceId }: Omit<Props, "client">) {
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -34,7 +35,7 @@ export function ModelSettings({ model, mappings, ready, select, refresh }: Omit<
     setError("");
     try {
       if (preview) savePreviewModel(alias, target);
-      else await invoke("save_model_mapping", { alias, target });
+      else await invoke("save_model_mapping", { alias, target, instanceId });
       select(alias);
       refresh();
       setEditing(false);
@@ -75,7 +76,7 @@ export function ModelSettings({ model, mappings, ready, select, refresh }: Omit<
   </>;
 }
 
-export function ImportProvider({ client, model, ready }: Pick<Props, "client" | "model" | "ready">) {
+export function ImportProvider({ client, model, ready, instanceId }: Pick<Props, "client" | "model" | "ready" | "instanceId">) {
   const [opening, setOpening] = useState(false);
   const [message, setMessage] = useState("");
   const pending = useRef(false);
@@ -90,7 +91,7 @@ export function ImportProvider({ client, model, ready }: Pick<Props, "client" | 
     setMessage("");
     setOpening(true);
     try {
-      await invoke("import_cc_switch", { client, model });
+      await invoke("import_cc_switch", { client, model, instanceId });
       setMessage("请在 CC Switch 中确认添加供应商。");
     } catch (err) {
       setMessage(String(err));

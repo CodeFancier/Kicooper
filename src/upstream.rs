@@ -15,6 +15,7 @@ pub enum Event {
     Metadata {
         reason: Option<String>,
         usage: TokenUsage,
+        credits: Option<f64>,
     },
     Auxiliary,
 }
@@ -81,6 +82,18 @@ impl TokenUsage {
 
 const MAX_FRAME: usize = 1024 * 1024;
 
+fn metered_credits(body: &Value) -> Option<f64> {
+    if !matches!(body["unit"].as_str(), Some("credit" | "credits"))
+        || body.get("unitPlural").is_some_and(|v| !v.is_string())
+    {
+        return None;
+    }
+    body.get("usage")
+        .or_else(|| body.get("amount"))?
+        .as_f64()
+        .filter(|n| n.is_finite() && *n >= 0.0)
+}
+
 fn decode(bytes: Bytes) -> Checked<Event> {
     let msg = aws_smithy_eventstream::frame::read_message_from(bytes)
         .map_err(|_| "invalid EventStream frame or checksum")?;
@@ -127,11 +140,13 @@ fn parse_event(kind: &str, body: &Value) -> Checked<Event> {
             Ok(Event::Metadata {
                 reason,
                 usage: TokenUsage::parse(body),
+                credits: None,
             })
         }
         "meteringEvent" => Ok(Event::Metadata {
             reason: None,
             usage: TokenUsage::parse(body),
+            credits: metered_credits(body),
         }),
         "followupPromptEvent" => Ok(Event::Auxiliary),
         _ => Err("unsupported upstream event"),
@@ -143,7 +158,11 @@ pub fn events(response: reqwest::Response) -> impl Stream<Item = Checked<Event>>
         let mut stream = response.bytes_stream();
         let mut buf = BytesMut::new();
         while let Some(chunk) = tokio::time::timeout(Duration::from_secs(60),stream.next()).await.map_err(|_|"upstream idle timeout")? {
-            let chunk = chunk.map_err(|_|"upstream connection interrupted")?;
+            let chunk = chunk.map_err(|error| if error.is_timeout() {
+                "upstream idle timeout"
+            } else {
+                "upstream connection interrupted"
+            })?;
             let mut remaining = chunk.as_ref();
             while !remaining.is_empty() {
                 let target = if buf.len()<4 {4} else {

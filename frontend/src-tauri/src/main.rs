@@ -3,8 +3,10 @@
 mod cc_switch;
 mod cli_account;
 mod gateway;
+mod proxy;
+mod tray;
 use gateway::{read_gateway, start_gateway, DesktopGateway};
-use tauri::{Manager, PhysicalPosition, PhysicalSize, WebviewWindow};
+use tauri::{PhysicalPosition, PhysicalSize, WebviewWindow};
 
 #[tauri::command]
 async fn current_cli_account() -> Result<serde_json::Value, String> {
@@ -19,6 +21,9 @@ fn drag_dock(window: WebviewWindow) -> Result<(), String> {
 /// Keep the dock at the same screen coordinate as the space above it opens.
 #[tauri::command]
 fn fit_dock(window: WebviewWindow, expanded: bool) -> Result<(), String> {
+    if !tray::legacy(&window) {
+        return Ok(());
+    }
     position_dock(&window, expanded, false).map_err(|error| error.to_string())
 }
 
@@ -52,22 +57,33 @@ fn position_dock(window: &WebviewWindow, expanded: bool, initial: bool) -> tauri
 fn main() {
     tauri::Builder::default()
         .manage(DesktopGateway::default())
-        .setup(|app| {
-            let window = app.get_webview_window("main").expect("configured dock window");
-            position_dock(&window, false, true)?;
-            window.show()?;
-            Ok(())
-        })
+        .manage(proxy::DesktopProxy::default())
+        .setup(tray::setup)
         .invoke_handler(tauri::generate_handler![
+            tray::set_proxy_view,
+            tray::hide_proxy,
+            tray::quit_proxy,
+            proxy::proxy_action,
+            proxy::proxy_secret,
+            proxy::proxy_text,
             fit_dock,
             drag_dock,
             read_gateway,
+            gateway::manage_gateway,
+            gateway::discover_models,
+            gateway::diagnose_gateway,
             start_gateway,
             gateway::stop_gateway,
             gateway::save_model_mapping,
             gateway::import_cc_switch,
             current_cli_account
         ])
-        .run(tauri::generate_context!())
-        .expect("failed to run Kicooper desktop");
+        .build(tauri::generate_context!())
+        .expect("failed to build Kicooper desktop")
+        .run(|_app, _event| {
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { .. } = _event {
+                tray::reopen(_app);
+            }
+        });
 }

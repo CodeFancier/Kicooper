@@ -1,24 +1,40 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ComponentType, CSSProperties, PointerEvent } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { getCurrentWindow } from "@tauri-apps/api/window";
 import { MotionConfig, useReducedMotion } from "framer-motion";
-import { Pin, PinOff, X } from "lucide-react";
-import { Huddle } from "./components/Huddle";
+import { ArrowUpLeft, Pin, PinOff, X } from "lucide-react";
+import { ProxyPanel } from "./proxy/ProxyPanel";
+import { AccountsPanel, KeysPanel } from "./components/AccessPanels";
 import { DOCK, MagnifyingDock, type Section } from "./components/MagnifyingDock";
-import { StartPanel, ModelsPanel, LogsPanel, UsagePanel } from "./components/GatewayPanels";
+import { StartPanel } from "./components/GatewayPanels";
+import { ModelsPanel } from "./components/ModelsPanel";
+import { LogsPanel, UsagePanel } from "./components/Monitoring";
+import type { Destination, PanelProps } from "./components/GatewayControls";
 import { preview } from "./components/gatewayPreview";
 import brand from "./assets/kicooper-logo-transparent.png";
 
-const panels: Record<Section, ComponentType> = {
-  start: StartPanel, models: ModelsPanel, logs: LogsPanel, usage: UsagePanel, you: Huddle,
+const panels: Record<Section, ComponentType<PanelProps>> = {
+  start: StartPanel, models: ModelsPanel, logs: LogsPanel, usage: UsagePanel, you: AccountsPanel, keys: KeysPanel,
 };
 
 export function App() {
+  const [mode, setMode] = useState<"initial" | "manual" | "proxy">(
+    preview && new URLSearchParams(location.search).has("demo") ? "manual" : "initial"
+  );
+  async function changeView(next: boolean) {
+    if (!preview) await invoke("set_proxy_view", { legacy: next });
+    setMode(next ? "manual" : "proxy");
+  }
+  return mode === "manual" ? <ManualGateway back={() => changeView(false)}/> :
+    <ProxyPanel initialOpen={mode === "initial"} manual={() => changeView(true)}/>;
+}
+
+function ManualGateway({back}: {back: () => Promise<void>}) {
   const [opened, setOpened] = useState<Section | null>(preview ? "start" : null);
   const [closing, setClosing] = useState(false);
   const [pinned, setPinned] = useState(false);
   const [origin, setOrigin] = useState(0);
+  const [destination, setDestination] = useState<Destination>();
   const reduced = useReducedMotion();
   const request = useRef(0);
   const anchor = useRef<HTMLButtonElement | null>(null);
@@ -56,7 +72,12 @@ export function App() {
     else if (isTauri()) void invoke("fit_dock", { expanded: false });
   }
 
-  async function select(key: Section, button: HTMLButtonElement) {
+  function navigate(key: Section, target?: Destination) {
+    const button = shell.current?.querySelectorAll<HTMLButtonElement>(".gdock-item")[DOCK.findIndex(item => item.key === key)];
+    if (button && opened !== key && !closing) void select(key, button, target);
+  }
+
+  async function select(key: Section, button: HTMLButtonElement, target?: Destination) {
     if (opened === key && !closing) return dismiss();
     const id = ++request.current;
     const rect = button.getBoundingClientRect();
@@ -65,6 +86,7 @@ export function App() {
     if (id !== request.current) return;
     anchor.current = button;
     setOrigin(rect.left + rect.width / 2 - dock.left - dock.width / 2);
+    setDestination(target);
     setClosing(false);
     setOpened(key);
   }
@@ -108,7 +130,7 @@ export function App() {
       }
     }
     function blur() {
-      if (isTauri() && opened && !pinned && !panel.current?.querySelector("form")) dismiss();
+      if (isTauri() && opened && !pinned && !panel.current?.querySelector("form, [data-keep-open]")) dismiss();
     }
     window.addEventListener("keydown", onKey);
     window.addEventListener("blur", blur);
@@ -137,6 +159,9 @@ export function App() {
             <img src={brand} alt="" draggable={false} /><strong>KiCooper</strong>
             {preview && <span className="preview-label">模拟预览</span>}
             <div className="window-actions">
+              <button className="icon" aria-label="返回 Kiro Proxy" title="返回 Kiro Proxy" onClick={back}>
+                <ArrowUpLeft size={17}/>
+              </button>
               <button className="icon" aria-label="固定面板" aria-pressed={pinned}
                 title={pinned ? "取消固定" : "切换窗口时保持展开"} onClick={() => setPinned(!pinned)}>
                 {pinned ? <PinOff size={16} /> : <Pin size={16} />}
@@ -144,10 +169,12 @@ export function App() {
               <button className="icon" onClick={dismiss} aria-label="收起面板" title="收起面板 (Esc)"><X size={18} /></button>
             </div>
           </header>
-          <div key={opened} className="panel-content" ref={content}><Panel /></div>
+          <div key={opened} className="panel-content" ref={content}>
+            <Panel navigate={navigate} {...destination} />
+          </div>
         </section>}
-        {!opened && isTauri() && <button type="button" className="dock-close"
-          onClick={() => getCurrentWindow().close()} aria-label="退出 KiCooper"><X size={12}/></button>}
+        {!opened && <button type="button" className="dock-close"
+          onClick={back} aria-label="返回 Kiro Proxy" title="返回 Kiro Proxy"><ArrowUpLeft size={14}/></button>}
         <MagnifyingDock expanded={opened} onSelect={select} />
       </div>
     </main>

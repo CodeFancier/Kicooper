@@ -12,7 +12,7 @@ fn string<'a>(v: &'a Value, key: &str) -> Checked<&'a str> {
     v[key].as_str().ok_or("missing or invalid string field")
 }
 
-fn text(v: &Value) -> Checked<String> {
+pub(crate) fn text(v: &Value) -> Checked<String> {
     if let Some(s) = v.as_str() {
         return Ok(s.into());
     }
@@ -127,12 +127,7 @@ impl History {
     }
 }
 
-pub fn payload(
-    protocol: Protocol,
-    req: &Value,
-    model: &str,
-    profile: Option<&str>,
-) -> Checked<Value> {
+pub fn payload(protocol: Protocol, req: &Value, model: &str) -> Checked<Value> {
     let mut history = History::default();
     let instruction = if protocol == Protocol::Messages {
         "system"
@@ -227,10 +222,8 @@ pub fn payload(
         );
     }
     turns.extend(history.turns.into_iter().map(Turn::encode));
-    let mut body = json!({"conversationState":{"conversationId":Uuid::new_v4().to_string(),"chatTriggerType":"MANUAL",
-        "agentTaskType":"vibe","history":turns,"currentMessage":current}});
-    if let Some(p) = profile {
-        body["profileArn"] = p.into();
-    }
-    Ok(body)
+    Ok(
+        json!({"conversationState":{"conversationId":Uuid::new_v4().to_string(),"chatTriggerType":"MANUAL",
+        "agentTaskType":"vibe","history":turns,"currentMessage":current}}),
+    )
 }

@@ -1,0 +1,74 @@
+import { invoke, isTauri } from "@tauri-apps/api/core";
+
+export const demo = !isTauri();
+export type Activity = {
+  outcome: "completed" | "failed" | "cancelled"; reason?: string;
+  protocol: "Responses" | "Messages"; model: string; duration_ms: number; at: number;
+  credits?: number | null; input_tokens?: number | null; output_tokens?: number | null;
+};
+type Running = {
+  url: string; model: string | null; models: string[]; sandbox: boolean;
+  active: number; completed: number; failed: number; cancelled: number; recent: Activity[];
+};
+export type Snapshot = {
+  state: "missing" | "signed_out" | "unknown" | "ready" | "changed" | "running";
+  notice?: string; identity: { email?: string; provider: string } | null;
+  service: Running | null; revision: string; checked_ms: number | null;
+};
+export type Command = "scan" | "status" | "start" | "stop" | "check";
+const models = ["kiro-default", "auto", "claude-sonnet-4.5", "claude-haiku-4.5"];
+const params = new URLSearchParams(location.search);
+const account = { email: "dev@example.com", provider: "Google" };
+function sample(port: number): Running {
+  return { url: "http://127.0.0.1:" + port, model: "auto", models, sandbox: true,
+    completed: 2, failed: 0, cancelled: 0, active: 0, recent: [
+      { outcome: "completed", model: "auto", protocol: "Responses", duration_ms: 1755, at: Date.now()-23000 },
+      { outcome: "completed", model: "auto", protocol: "Messages", duration_ms: 2145, at: Date.now()-94000 },
+    ] };
+}
+function initial(): Snapshot {
+  const mode = params.get("cli");
+  const base: Snapshot = { state: "ready", identity: account, service: null, checked_ms: null, revision: "demo" };
+  if (mode === "ready" || mode === "changed") return { ...base, state: mode };
+  if (mode === "signed_out" || mode === "missing") return { ...base, state: mode, identity: null };
+  return { ...base, state: "running", service: sample(8337), checked_ms: 2 };
+}
+let simulated = initial();
+
+export async function command(action: Command, port: number, revision?: string): Promise<Snapshot> {
+  if (!demo) return invoke("proxy_action", { action, port, revision });
+  if (action === "scan") {
+    await new Promise(resolve => setTimeout(resolve, 260));
+    if (!simulated.identity) simulated = { ...simulated, identity: account, state: "ready" };
+  } else if (action === "start") {
+    await new Promise(resolve => setTimeout(resolve, 560));
+    simulated = { ...simulated, service: { ...sample(port), recent: [], completed: 0 },
+      state: "running", checked_ms: 2, revision: crypto.randomUUID() };
+  } else if (action === "stop") {
+    simulated = { ...simulated, service: null, state: "ready", checked_ms: null, revision: crypto.randomUUID() };
+  } else if (action === "check") {
+    await new Promise(resolve => setTimeout(resolve, 300));
+  }
+  return structuredClone(simulated);
+}
+
+export async function sendText(text: string, model: string, revision: string): Promise<string> {
+  if (!demo) return invoke("proxy_text", { revision, model, text });
+  await new Promise(resolve => setTimeout(resolve, 640));
+  if (simulated.service && simulated.revision === revision) {
+    simulated.service.completed++;
+    simulated.service.recent.unshift({ outcome: "completed", model, protocol: "Responses", duration_ms: 640, at: Date.now() });
+  }
+  return "这是模拟回复。浏览器预览没有向 Kiro 发送内容。";
+}
+
+// Keep the clipboard write within the original WebKit user gesture. The
+// one-time snapshot in the UI never holds a local or upstream credential.
+export async function copySecret(revision: string) {
+  const secret = demo ? Promise.resolve("demo-local-only") : invoke<string>("proxy_secret", { revision });
+  if (typeof ClipboardItem !== "undefined" && navigator.clipboard?.write) {
+    await navigator.clipboard.write([new ClipboardItem({
+      "text/plain": secret.then(text => new Blob([text], { type: "text/plain" })),
+    })]);
+  } else await navigator.clipboard.writeText(await secret);
+}
