@@ -154,8 +154,36 @@ fn text(value: &Value) -> Option<&str> {
         .filter(|s| !s.is_empty() && !s.contains(char::is_control))
 }
 
+// Kiro CLI 3.13 can append a plain-text profile even with --format json.
+// Only accept that block, and keep its ARN for subsequent identity checks.
+fn split_profile(stdout: &str) -> Result<(&str, Option<&str>), &'static str> {
+    let Some((json, suffix)) = stdout.split_once("\nProfile:") else {
+        return Ok((stdout, None));
+    };
+    let mut lines = suffix.trim_end().lines();
+    if lines.next() != Some("") {
+        return Err(INVALID);
+    }
+    let name = lines.next().ok_or(INVALID)?;
+    let arn = lines.next().ok_or(INVALID)?;
+    if name.trim().is_empty()
+        || name.contains(char::is_control)
+        || !arn.starts_with("arn:")
+        || !arn
+            .split_once(":profile/")
+            .is_some_and(|(_, id)| !id.is_empty())
+        || arn.contains(char::is_whitespace)
+        || arn.contains(char::is_control)
+        || lines.next().is_some()
+    {
+        return Err(INVALID);
+    }
+    Ok((json, Some(arn)))
+}
+
 fn parse(stdout: &[u8]) -> Result<Option<Identity>, &'static str> {
-    let root: Value = serde_json::from_slice(stdout).map_err(|_| INVALID)?;
+    let (json, profile_arn) = split_profile(std::str::from_utf8(stdout).map_err(|_| INVALID)?)?;
+    let root: Value = serde_json::from_str(json).map_err(|_| INVALID)?;
     let account = match root.get("account") {
         Some(Value::Null) => return Ok(None),
         Some(a) if a.is_object() => a,
@@ -206,6 +234,12 @@ fn parse(stdout: &[u8]) -> Result<Option<Identity>, &'static str> {
         .or_else(|| field("profileId"))
         .or_else(|| text(&profile["id"]))
         .or_else(|| text(profile).filter(|p| p.starts_with("arn:")));
+    if let (Some(id), Some(arn)) = (profile_id, profile_arn)
+        && id != arn
+    {
+        return Err(INVALID);
+    }
+    let profile_id = profile_id.or(profile_arn);
     let profile_name = field("profileName")
         .or_else(|| text(profile))
         .or_else(|| text(&profile["name"]));
@@ -342,6 +376,38 @@ mod tests {
         let builder = identity(r#"{"accountType":"BuilderId","userId":"user"}"#);
         assert_eq!(builder.provider, "AWS Builder ID");
         assert!(builder.identifiable());
+    }
+
+    #[test]
+    fn recognizes_identity_center_profile_after_whoami_json() {
+        let account = r#"{"accountType":"IamIdentityCenter","startUrl":"https://example.org/start","region":"us-east-1","email":"test@example.org"}"#;
+        let arn = "arn:aws:codewhisperer:us-east-1:123456789012:profile/EXAMPLE";
+        let output = format!("{account}\n\nProfile:\nTeam profile\n{arn}\n\n");
+        let login = identity(&output);
+        assert!(login.identifiable());
+        assert_eq!(
+            login.public_profile(),
+            serde_json::json!({"provider":"IAM Identity Center","email":"test@example.org"})
+        );
+        assert_eq!(login.profile_id.as_deref(), Some(arn));
+        assert_eq!(login, identity(&output.replace('\n', "\r\n")));
+        assert_ne!(login, identity(&output.replace("EXAMPLE", "OTHER")));
+    }
+
+    #[test]
+    fn rejects_ambiguous_or_malformed_whoami_output() {
+        let account = r#"{"provider":"Google","email":"test@example.org"}"#;
+        let profile = "\n\nProfile:\nTeam\narn:aws:codewhisperer:us-east-1:123456789012:profile/A";
+        for output in [
+            format!("{account}\nwarning"),
+            format!("{account}\n{account}"),
+            format!("{account}\nProfile:\nTeam"),
+            format!("{account}\nProfile:\nTeam\ninvalid"),
+            format!("{account}{profile}\nextra"),
+            format!(r#"{{"provider":"Google","profileArn":"arn:other"}}{profile}"#),
+        ] {
+            assert_eq!(parse(output.as_bytes()), Err(INVALID));
+        }
     }
 
     #[cfg(unix)]
