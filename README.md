@@ -102,6 +102,8 @@ All endpoints require either `Authorization: Bearer <temporary-key>` or `x-api-k
 
 | Endpoint | Purpose |
 | --- | --- |
+| `GET /llms.txt` | Read a Markdown guide to the local API. |
+| `GET /.well-known/agent.json` | Read Kicooper's endpoint list, required headers and capabilities as JSON. |
 | `GET /v1/usage` | Read combined usage and a breakdown by generation endpoint. |
 | `GET /v1/usage/responses` | Read usage for Responses only. |
 | `GET /v1/usage/messages` | Read usage for Messages only. |
@@ -109,7 +111,13 @@ All endpoints require either `Authorization: Bearer <temporary-key>` or `x-api-k
 | `POST /v1/responses` | OpenAI Responses-format text requests. |
 | `POST /v1/messages` | Anthropic Messages-format text requests; also requires `anthropic-version: 2023-06-01`. |
 
-Both generation endpoints support JSON and SSE. Currently, each request creates an independent, single-turn text session; multi-turn history, system prompts, and client-side tool calls are not supported. Share the API key only with trusted local applications.
+Both generation endpoints support JSON and SSE. Each generation request creates an independent, single-turn text session. Multi-turn history, system prompts and client-side tool calls are unsupported. Share the API key only with trusted local applications.
+
+The two discovery endpoints use the proxy root URL, without `/v1`. Neither opens a CLI session or consumes credits.
+
+```sh
+curl http://127.0.0.1:8337/.well-known/agent.json -H "Authorization: Bearer $KICOOPER_API_KEY"
+```
 
 ### Query usage
 
