@@ -30,55 +30,52 @@ Local application  →  Kicooper proxy  →  Kiro CLI (ACP V3)
 
 ## Quick Start
 
-Build from source on **Windows 11** or **macOS**.
-
 ### Prerequisites
 
-- [Git](https://git-scm.com/downloads)
-- [Node.js](https://nodejs.org/en/download) (24.x recommended, with npm)
-- [Rust](https://rustup.rs/) (stable)
-- [Kiro CLI](https://kiro.dev/cli/) 3.9.0 or later, for [ACP V3 workspace trust](https://kiro.dev/docs/cli/v3/acp-migration/)
+Install [Git](https://git-scm.com/downloads), [Node.js](https://nodejs.org/en/download) (24.x recommended, with npm), [stable Rust](https://rustup.rs/), and [Kiro CLI](https://kiro.dev/cli/) 3.9.0 or later for [ACP V3 workspace trust](https://kiro.dev/docs/cli/v3/acp-migration/). Run `kiro-cli login` if you’re signed out.
 
-Verify your CLI installation and sign in if needed:
+- **Windows 11** — Use the [native Kiro CLI](https://kiro.dev/docs/getting-started/installation/) and Rust MSVC. Install the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/#windows) including C++ Build Tools with the **Desktop development with C++** workload, Windows SDK, and WebView2.
+- **macOS** — Install the Xcode command line tools with `xcode-select --install`.
 
-```sh
-kiro-cli --version
-kiro-cli whoami
-# If not signed in:
-kiro-cli login
-```
+### First-time setup
 
-### Windows 11
-
-Install the native [Windows Kiro CLI](https://kiro.dev/docs/getting-started/installation/) (not WSL), then follow [Tauri's Windows prerequisites](https://v2.tauri.app/start/prerequisites/#windows): Microsoft C++ Build Tools with Desktop development with C++, Windows SDK, and WebView2. Use the Rust MSVC toolchain.
-
-Open PowerShell:
-
-```powershell
-git clone --branch main --single-branch https://github.com/CodeFancier/Kicooper.git
-Set-Location .\Kicooper\frontend
-npm.cmd ci
-npm.cmd run tauri -- build --no-bundle
-Start-Process -FilePath .\src-tauri\target\release\kicooper-desktop.exe
-```
-
-### macOS
-
-Install Xcode command-line tools with `xcode-select --install`. Then open Terminal:
+Use PowerShell on Windows or Terminal on macOS.
 
 ```sh
-git clone --branch main --single-branch https://github.com/CodeFancier/Kicooper.git
+git clone https://github.com/CodeFancier/Kicooper.git
 cd Kicooper/frontend
 npm ci
-APPLE_SIGNING_IDENTITY=- npm run tauri -- build --bundles app
+```
+
+### Run in development
+
+Run this in `frontend` to build and launch the desktop app.
+
+```sh
+npx tauri dev
+```
+
+Keep the terminal open and click the Kicooper icon in the system tray or menu bar.
+
+### Build a standalone app
+
+Build and launch from `frontend`. Next time, double-click the app or run just the second command.
+
+**Windows 11 (PowerShell)**
+
+```powershell
+npx tauri build --no-bundle
+.\src-tauri\target\release\kicooper-desktop.exe
+```
+
+**macOS (Terminal)**
+
+```sh
+APPLE_SIGNING_IDENTITY=- npx tauri build --bundles app
 open src-tauri/target/release/bundle/macos/Kicooper.app
 ```
 
-The macOS build uses [ad-hoc signing](https://v2.tauri.app/distribute/sign/macos/#ad-hoc-signing); no Apple Developer account is required for local use.
-
-Launch the generated application directly on subsequent runs. For development, run `npm run tauri -- dev` from `frontend` after installing dependencies.
-
-Keep `frontend/dist` and `frontend/src-tauri/target` between builds. The frontend build preserves timestamps on identical assets so Cargo can reuse the desktop executable. Keep the empty `frontend/src-tauri/capabilities` directory as well. Tauri watches it for changes and a missing directory triggers a rebuild.
+The macOS build uses [ad-hoc signing](https://v2.tauri.app/distribute/sign/macos/#ad-hoc-signing) for local use without an Apple Developer account.
 
 ## Usage
 
@@ -139,10 +136,12 @@ Counters start at proxy startup and reset on restart. They include JSON and stre
 
 ## Troubleshooting
 
-- **Kiro CLI not found:** check `Get-Command kiro-cli.exe` on Windows or `command -v kiro-cli` on macOS. Restart Kicooper after updating PATH.
-- **Windows build cannot find `link.exe`:** check C++ Build Tools, Windows SDK, and Rust MSVC, then reopen PowerShell.
-- **Web preview only** — `npm run dev` opens a frontend preview. Use `npm run tauri -- dev` to run the desktop app during development.
-- **Account or port issues:** recheck the CLI account in Kicooper, or choose an available port in Preferences.
+- **Kiro CLI not found** — Check `Get-Command kiro-cli.exe` on Windows or `command -v kiro-cli` on macOS. Restart Kicooper after updating PATH.
+- **Windows build cannot find `link.exe`** — Check C++ Build Tools, Windows SDK, and Rust MSVC, then reopen PowerShell.
+- **PowerShell blocks scripts** — Use `npm.cmd` and `npx.cmd` in place of `npm` and `npx`.
+- **Web preview only** — `npm run dev` starts the frontend preview. Use `npx tauri dev` from `frontend` to launch the desktop app.
+- **Slow rebuilds** — Keep `frontend/dist`, `frontend/src-tauri/target`, and the empty `frontend/src-tauri/capabilities` directory between builds so Cargo and Tauri can reuse unchanged files.
+- **Account or port issues** — Check `kiro-cli --version` and `kiro-cli whoami` for login issues. If the port is busy, choose another in Preferences.
 
 ## License
 
