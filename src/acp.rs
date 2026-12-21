@@ -166,8 +166,7 @@ impl Models {
 }
 
 impl Session {
-    /// Start an authenticated ACP session without submitting a prompt.
-    pub async fn connect(binary: &Path) -> Checked<Self> {
+    fn spawn(binary: &Path) -> Checked<Self> {
         if !binary.is_absolute() {
             return Err("Kiro CLI requires an absolute executable path");
         }
@@ -193,7 +192,7 @@ impl Session {
         #[cfg(unix)]
         command.process_group(0);
         let mut child = command.spawn().map_err(|_| "cannot start Kiro CLI")?;
-        let mut session = Self {
+        Ok(Self {
             stdin: child.stdin.take().ok_or(CLOSED)?,
             stdout: BufReader::new(child.stdout.take().ok_or(CLOSED)?),
             child,
@@ -205,11 +204,35 @@ impl Session {
             models: Models::default(),
             sandboxed: false,
             credits: None,
-        };
-        timeout(CONNECT_TIMEOUT, session.initialize())
-            .await
-            .map_err(|_| TIMEOUT)??;
+        })
+    }
+
+    /// Start an authenticated ACP session without submitting a prompt.
+    pub async fn connect(binary: &Path) -> Checked<Self> {
+        let mut session = Self::spawn(binary)?;
+        timeout(CONNECT_TIMEOUT, async {
+            let sandbox = session.initialize().await?;
+            session.new_session(sandbox).await
+        })
+        .await
+        .map_err(|_| TIMEOUT)??;
         Ok(session)
+    }
+
+    /// This account RPC only needs the handshake. Never send /usage as a prompt.
+    pub(crate) async fn account_usage(binary: &Path) -> Checked<Value> {
+        let mut client = Self::spawn(binary)?;
+        timeout(CONNECT_TIMEOUT, async {
+            client.initialize().await?;
+            client
+                .send(json!({
+                    "jsonrpc":"2.0", "id":2, "method":"_kiro/account/getUsage", "params":{}
+                }))
+                .await?;
+            client.receive(2, None).await
+        })
+        .await
+        .map_err(|_| TIMEOUT)?
     }
 
     pub fn model(&self) -> Option<&str> {
@@ -251,7 +274,7 @@ impl Session {
         self.sandboxed
     }
 
-    async fn initialize(&mut self) -> Checked<()> {
+    async fn initialize(&mut self) -> Checked<bool> {
         self.send(json!({
             "jsonrpc":"2.0", "id":1, "method":"initialize",
             "params":{
@@ -264,7 +287,10 @@ impl Session {
         if init["protocolVersion"] != 1 {
             return Err(INVALID);
         }
-        let sandbox = init["agentCapabilities"]["_meta"]["kiro"]["sessionSandbox"] == true;
+        Ok(init["agentCapabilities"]["_meta"]["kiro"]["sessionSandbox"] == true)
+    }
+
+    async fn new_session(&mut self, sandbox: bool) -> Checked<()> {
         let mut params = json!({"cwd":self.cwd.path().to_str().ok_or(INVALID)?,
             "mcpServers":[], "additionalDirectories":[]});
         if sandbox {

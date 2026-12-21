@@ -13,6 +13,7 @@ fn main() {
             tray::hide_proxy,
             tray::quit_proxy,
             proxy::proxy_action,
+            proxy::proxy_account_usage,
             proxy::proxy_logs,
             proxy::proxy_secret,
             proxy::import_cc_switch,

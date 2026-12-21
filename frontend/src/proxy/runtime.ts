@@ -11,6 +11,10 @@ export type Usage = {
   requests: number; active: number; completed: number; failed: number; cancelled: number;
   credits: number | null; reported: number; model_requests: Record<string, number>;
 };
+export type AccountUsage = {
+  plan: string | null; reset: string | null;
+  pools: { kind: "plan" | "bonus" | "addon"; used: number; limit: number | null; expires_in_days: number | null }[];
+};
 type Running = {
   usage: { total: Usage; endpoints: Record<string, Usage> };
   url: string; key_suffix: string; model: string | null; models: string[]; sandbox: boolean;
@@ -86,6 +90,24 @@ function initial(): Snapshot {
   return { ...base, state: "running", service: sample(8337), checked_ms: 2 };
 }
 let simulated = initial();
+
+// Reopening the page during a slow CLI startup can reuse the in-flight query.
+let pendingUsage: { revision: string; result: Promise<AccountUsage> } | undefined;
+
+export async function readAccountUsage(revision: string): Promise<AccountUsage> {
+  if (!demo) {
+    if (pendingUsage?.revision === revision) return pendingUsage.result;
+    const result = invoke<AccountUsage>("proxy_account_usage", { revision });
+    pendingUsage = { revision, result };
+    try { return await result; }
+    finally { if (pendingUsage?.result === result) pendingUsage = undefined; }
+  }
+  const now = new Date();
+  const reset = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1)).toISOString().slice(0, 10);
+  return { plan: "KIRO PRO", reset, pools: [
+    { kind: "plan", used: 326.75, limit: 1000, expires_in_days: null },
+  ] };
+}
 
 export async function readLogs(): Promise<LogEntry[]> {
   return demo ? structuredClone(demoLogs) : invoke("proxy_logs");
