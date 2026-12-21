@@ -14,29 +14,33 @@ import KeyRound from "lucide-react/icons/key-round";
 import Layers from "lucide-react/icons/layers";
 import Link2 from "lucide-react/icons/link-2";
 import LoaderCircle from "lucide-react/icons/loader-circle";
+import MessageCircleMore from "lucide-react/icons/message-circle-more";
 import Minus from "lucide-react/icons/minus";
 import Pause from "lucide-react/icons/pause";
 import Play from "lucide-react/icons/play";
+import Plug from "lucide-react/icons/plug";
 import Power from "lucide-react/icons/power";
 import RefreshCw from "lucide-react/icons/refresh-cw";
 import ScrollText from "lucide-react/icons/scroll-text";
 import Search from "lucide-react/icons/search";
 import Settings2 from "lucide-react/icons/settings-2";
-import Sun from "lucide-react/icons/sun";
-import Terminal from "lucide-react/icons/terminal";
-import TextCursorInput from "lucide-react/icons/text-cursor-input";
-import UserRound from "lucide-react/icons/user-round";
 import X from "lucide-react/icons/x";
 import { command, copySecret, demo, readLogs, readSecret, sendText, type Command, type LogEntry, type Snapshot, type Usage } from "./runtime";
 import brand from "../assets/kicooper-logo-transparent.png";
 import "./proxy.css";
 
 const titles = { home: "Kicooper", settings: "偏好设置", identity: "Kiro CLI 登录", models: "模型列表",
-  responses: "Responses", messages: "Messages", activity: "用量查询", logs: "运行日志", connect: "快速接入 CC Switch", test: "单轮对话" };
+  responses: "Responses", messages: "Messages", activity: "用量查询", logs: "运行日志", connect: "CC Switch", test: "单轮对话" };
+const connectionViews = ["connect", "responses", "messages"] as const;
 const followCli = "kiro-default";
 type View = keyof typeof titles;
 const labels = { running: "本机代理已就绪", ready: "本机代理未启动", missing: "未找到 Kiro CLI",
   signed_out: "等待 CLI 登录", unknown: "需要确认身份", changed: "请确认当前账户" };
+const signal = <svg className="kp-signal" viewBox="0 0 230 140" preserveAspectRatio="none"
+  fill="none" stroke="currentColor" strokeWidth=".8" aria-hidden="true">
+  {Array.from({ length: 12 }, (_, i) =>
+    <path key={i} d={`M-8 ${69 + 5*i} C78 ${37 + 7*i} 100 ${155 - 10*i} 158 ${102 - 5*i} S247 ${34 + 5*i} 269 52`}/>)}
+</svg>;
 const outcomes = { completed: "完成", failed: "失败", cancelled: "中断" };
 const reasons: Record<string, string> = {
   connection: "无法建立会话", identity: "登录状态变化", model: "模型不可用", protocol: "回复格式异常",
@@ -97,9 +101,9 @@ function SecretRow({ revision, suffix }: { revision: string; suffix: string }) {
   }, [revision, visible]);
   const action = visible ? "隐藏密钥" : "显示密钥";
   return <div className="kp-access-row">
-    <KeyRound size={17}/>
+    <span className="kp-access-label"><KeyRound size={16}/>密钥</span>
     {failed ? <span className="kp-failed" role="alert">密钥读取失败</span> :
-      <code aria-label="API 密钥" data-masked={!secret}>{secret || "kp_••••••••••••" + suffix}</code>}
+      <code aria-label="API 密钥" data-masked={!secret}>{secret || "kp_••••••••" + suffix}</code>}
     <button className="kp-icon" type="button" aria-label={action} title={action} onClick={() => {
       setFailed(false);
       setSecret("");
@@ -109,23 +113,17 @@ function SecretRow({ revision, suffix }: { revision: string; suffix: string }) {
   </div>;
 }
 
-function AccessFields({ data, path = "" }: { data: Snapshot; path?: string }) {
+function AccessFields({ data, path = "", children }: { data: Snapshot; path?: string; children?: ReactNode }) {
   if (!data.service) return null;
   const url = data.service.url + path;
   return <div className="kp-access">
     <div className="kp-access-row">
-      <Link2 size={17}/><code>{url}</code><CopyAction name="复制地址" value={url}/>
+      <span className="kp-access-label"><Link2 size={16}/>地址</span>
+      <code>{data.service.url}<wbr/>{path}</code><CopyAction name="复制地址" value={url}/>
     </div>
     <SecretRow key={data.revision} revision={data.revision} suffix={data.service.key_suffix}/>
+    {children}
   </div>;
-}
-
-function Row({ icon, label, onClick }: {
-  icon: ReactNode; label: string; onClick: () => void;
-}) {
-  return <button className="kp-row" onClick={onClick}>
-    <span className="kp-symbol">{icon}</span><strong className="kp-info">{label}</strong><ChevronRight size={16}/>
-  </button>;
 }
 
 function Connection({ data, messages, model, onModel, onCheck, checking }: {
@@ -148,14 +146,21 @@ function Connection({ data, messages, model, onModel, onCheck, checking }: {
       <button className="kp-link" disabled={checking} onClick={onCheck}><RefreshCw size={14} className={checking ? "spin" : ""}/>检测鉴权</button>
       {data.checked_ms != null && <span>{data.checked_ms} ms</span>}
     </div>
-    <div className="kp-field"><pre className="kp-code">{request}</pre><CopyAction name="复制示例" value={request}/></div>
+    <div className="kp-example">
+      <div className="kp-between"><strong>cURL 示例</strong><CopyAction name="复制示例" value={request}/></div>
+      <pre className="kp-code">{request}</pre>
+    </div>
   </>;
+}
+
+function cliLabel(data?: Snapshot) {
+  return data?.service?.model ? "跟随 CLI · " + data.service.model : "跟随 CLI";
 }
 
 function ModelChoice({ data, value, change, defaultLabel }: {
   data: Snapshot; value: string; change: (model: string) => void; defaultLabel?: string;
 }) {
-  const label = defaultLabel ?? ("跟随 CLI" + (data.service?.model ? " · " + data.service.model : ""));
+  const label = defaultLabel ?? cliLabel(data);
   return <label className="kp-line">模型<select aria-label="选择模型" value={value} onChange={e => change(e.target.value)}>
     {data.service?.models.map(id => <option value={id} key={id}>{id === followCli ? label : id}</option>)}
   </select></label>;
@@ -460,6 +465,9 @@ export function ProxyPanel() {
   const service=data?.service;
   // The alias follows the CLI setting and is not another model.
   const modelIds = service?.models.filter(id => id !== followCli) ?? [];
+  const modelCount = modelIds.length ? modelIds.length + " 个模型" : "CLI 默认模型";
+  const selectedModel = model === followCli ? cliLabel(data) : model;
+  const isQuickConnect = connectionViews.some(id => id === view);
   const identity=data?.identity;
   const connected=!!service;
   const canStart=data?.state==="ready"||data?.state==="changed";
@@ -475,32 +483,35 @@ export function ProxyPanel() {
     <RefreshCw size={16} className={pending==="scan"?"spin":""}/></button>;
 
   return <div className="kp-stage" data-demo={demo}>
-    <main className="kp-panel" aria-label="Kicooper">
+    <main className="kp-panel" aria-label="Kicooper" data-home={view === "home"}>
+      {view==="home" && connected && signal}
       <header>
         {view==="home"?<img className="kp-logo" src={brand} alt="" draggable={false}/>:
           <button className="kp-icon" aria-label="返回主页" onClick={()=>nav("home")}><ArrowLeft size={18}/></button>}
-        <h1>{titles[view]}</h1>
+        <h1>{isQuickConnect ? "快速接入" : titles[view]}</h1>
         <div className="kp-actions">
-          {view==="home" && (connected ?
-            <button className="kp-link" onClick={()=>nav("activity")}><ChartColumn size={16}/>用量查询</button> : rescan)}
+          {view==="home" && !connected && rescan}
           {view!=="settings"&&<button className="kp-icon" aria-label="偏好设置" title="偏好设置" onClick={()=>nav("settings")}><Settings2 size={18}/></button>}
           {!demo&&<button className="kp-icon" aria-label="收起窗口" onClick={()=>void invoke("hide_proxy")}><Minus size={17}/></button>}
         </div>
       </header>
-      <div className="kp-body" key={view}>
+      <div className="kp-body" key={isQuickConnect ? "connect" : view}>
         {error&&<div role="alert" className="kp-warning">{error}<button aria-label="关闭提示" onClick={()=>setError("")}><X size={14}/></button></div>}
         {view==="home"&&<>
-          <div className="kp-hero" data-running={connected} data-warn={blocked||data?.state==="changed"}>
-            <div className="kp-state">
-              {pending==="start"||pending==="stop"||!data ? <LoaderCircle className="spin" size={19}/> : <i/>}
-              <h2 aria-live="polite">{title}</h2>
-              {(connected || data?.state==="ready") && <button className="kp-switch" role="switch" aria-checked={connected}
-                aria-label={toggleLabel} title={toggleLabel} disabled={disabled || (!connected && !valid)}
-                onClick={()=>void execute(connected?"stop":"start")}><span/></button>}
+          <div className="kp-state" data-running={connected} data-warn={blocked||data?.state==="changed"}>
+            <div className="kp-info">
+              <h2 aria-live="polite">
+                {pending==="start"||pending==="stop"||!data ? <LoaderCircle className="spin" size={18}/> : <i/>}
+                {title}
+              </h2>
+              {identity && <button className="kp-account" onClick={()=>nav("identity")}>
+                {identity.email || identity.provider}<ChevronRight size={14}/>
+              </button>}
             </div>
-            {data && connected && pending!=="stop" && <AccessFields data={data}/>}
+            {(connected || data?.state==="ready") && <button className="kp-switch" role="switch" aria-checked={connected}
+              aria-label={toggleLabel} title={toggleLabel} disabled={disabled || (!connected && !valid)}
+              onClick={()=>void execute(connected?"stop":"start")}><span/></button>}
           </div>
-          {identity && <Row icon={<UserRound size={17}/>} label={identity.email || identity.provider} onClick={()=>nav("identity")}/>}
           {blocked && <>
             {data.notice && data.state!=="signed_out" && <p className="kp-failed" role="alert">{data.notice}</p>}
             {data.state!=="missing" &&
@@ -510,21 +521,32 @@ export function ProxyPanel() {
           {data?.state==="changed" && <button className="kp-button primary wide" disabled={disabled||!valid} onClick={()=>void execute("start")}>
             <Power size={16}/>确认账户并启动</button>}
           {canStart && !valid && <p className="kp-failed">请先在偏好设置中填写有效端口。</p>}
-          {connected && <>
-            <Row icon={<ExternalLink size={18}/>} label="快速接入 CC Switch" onClick={()=>nav("connect")}/>
-            <Row icon={<Terminal size={18}/>} label="Responses" onClick={()=>nav("responses")}/>
-            <Row icon={<Sun size={18}/>} label="Messages" onClick={()=>nav("messages")}/>
-          </>}
-          <Row icon={<ScrollText size={18}/>} label="运行日志" onClick={()=>nav("logs")}/>
-          {connected && (
-            <div className="kp-shortcuts">
-              <button onClick={()=>nav("test")}><TextCursorInput size={16}/>单轮对话</button>
-              <button onClick={()=>nav("models")} title={model === followCli ? "跟随 CLI" : model}>
-                <Layers size={16}/>{modelIds.length ? modelIds.length+" 个模型" : "CLI 默认模型"}
+          {data && service && pending!=="stop" && <>
+            <AccessFields data={data}>
+              <button className="kp-access-row kp-model-link" aria-label={modelCount} aria-description={selectedModel}
+                title={selectedModel} onClick={()=>nav("models")}>
+                <span className="kp-access-label"><Layers size={16}/>模型</span>
+                <span className="kp-selection">{modelIds.length ? selectedModel : modelCount}</span>
+                {modelIds.length > 0 && <small>{modelCount}</small>}<ChevronRight size={16}/>
               </button>
-            </div>
-          )}
+            </AccessFields>
+            <button className="kp-connect" onClick={()=>nav("connect")}>
+              <Plug size={17}/>快速接入<small>CC Switch / API 示例</small><ChevronRight size={16}/>
+            </button>
+          </>}
+          <nav className="kp-shortcuts" aria-label="工具">
+            {connected && <>
+              <button onClick={()=>nav("test")}><MessageCircleMore size={16}/>单轮对话</button>
+              <button onClick={()=>nav("activity")}><ChartColumn size={16}/>用量查询</button>
+            </>}
+            <button onClick={()=>nav("logs")}><ScrollText size={16}/>运行日志</button>
+          </nav>
         </>}
+        {isQuickConnect && <div className="kp-methods" role="group" aria-label="接入方式">
+          {connectionViews.map(id => <button key={id} aria-pressed={view===id} onClick={()=>nav(id)}>
+            {titles[id]}
+          </button>)}
+        </div>}
         {view==="connect" && data && service && <SwitchImport key={data.revision} data={data} model={model} onModel={setModel}/>}
         {view==="models" && service && <ModelList ids={modelIds} current={service.model}
           selected={model} select={setModel}/>}
@@ -544,7 +566,7 @@ export function ProxyPanel() {
             onChange={e=>{setAuto(e.target.checked);localStorage.setItem("kp.auto",e.target.checked?"on":"off");}}/></label>
           {!demo&&<button className="kp-link" onClick={()=>void invoke("quit_proxy")}><Power size={15}/>退出 Kicooper</button>}
         </>}
-        {data&&(view==="responses"||view==="messages")&&<Connection data={data} messages={view==="messages"} model={model} onModel={setModel}
+        {data&&(view==="responses"||view==="messages")&&<Connection key={view} data={data} messages={view==="messages"} model={model} onModel={setModel}
           checking={disabled} onCheck={()=>void execute("check")}/>}
         {data&&view==="activity"&&<Events data={data}/>}
         {view==="logs"&&<RuntimeLogs/>}
