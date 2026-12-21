@@ -1,5 +1,6 @@
 #![cfg(unix)]
 
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use kicooper::{cli_identity, cli_proxy::Proxy};
 use reqwest::{Client, RequestBuilder};
 use serde_json::{Value, json};
@@ -19,8 +20,16 @@ echo connect >> "$0.sessions"
 IFS= read -r init
 printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}'
 IFS= read -r new
-printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"mock","configOptions":[{"id":"model","currentValue":"fast","options":[{"value":"fast"}]}]}}'
+printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"mock","configOptions":[{"id":"model","currentValue":"fast","options":[{"value":"fast"},{"value":"external-1"}]}]}}'
 IFS= read -r prompt
+id=3
+case "$prompt" in
+    *'"method":"session/set_config_option"'*'"value":"external-1"'*)
+        printf '%s\n' "$prompt" >> "$0.selections"
+        printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"configOptions":[{"id":"model","currentValue":"external-1","options":[{"value":"external-1"}]}]}}'
+        id=4
+        IFS= read -r prompt ;;
+esac
 printf '%s\n' "$prompt" >> "$0.prompts"
 printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"mock","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Hello "}}}}'
 case "$prompt" in
@@ -29,7 +38,7 @@ case "$prompt" in
 esac
 printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"mock","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"世界"}}}}'
 printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"mock","update":{"sessionUpdate":"session_info_update","_meta":{"kiro":{"kind":"turn_completion","promptTurnSummaries":[{"unit":"credit","usage":0.25}]}}}}}'
-printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}'
+printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id"
 "#;
 
 struct Fixture {
@@ -143,7 +152,9 @@ async fn discovery_is_authenticated_and_does_not_open_a_cli_session() {
     let info: Value = response.json().await.unwrap();
     assert_eq!(info["name"], "Kicooper");
     assert_eq!(info["capabilities"]["streaming"], true);
-    assert_eq!(info["capabilities"]["multi_turn"], false);
+    assert_eq!(info["capabilities"]["multi_turn"], true);
+    assert_eq!(info["capabilities"]["server_side_history"], false);
+    assert_eq!(info["capabilities"]["system_prompts"], true);
     assert_eq!(info["capabilities"]["client_tools"], false);
     for (method, path) in [
         ("GET", "/v1/models"),
@@ -182,9 +193,9 @@ async fn authenticates_and_serves_json_and_sse_through_fresh_cli_sessions() {
         .unwrap();
     assert_eq!(list["data"][0]["id"], "kiro-default");
     assert_eq!(list["data"][1]["id"], "fast");
-    assert_eq!(list["data"].as_array().unwrap().len(), 2);
+    assert_eq!(list["data"].as_array().unwrap().len(), 3);
     assert_eq!(list["first_id"], "kiro-default");
-    assert_eq!(list["last_id"], "fast");
+    assert_eq!(list["last_id"], "external-1");
     assert!(fixture.calls("prompts").is_empty());
     for path in ["messages", "responses"] {
         let body: Value = fixture
@@ -278,7 +289,7 @@ async fn authenticates_and_serves_json_and_sse_through_fresh_cli_sessions() {
 }
 
 #[tokio::test]
-async fn rejects_invalid_keys_browser_requests_and_tools_before_opening_acp() {
+async fn rejects_invalid_keys_browser_requests_and_forced_tools_before_opening_acp() {
     let fixture = Fixture::start().await;
     let sessions = fixture.calls("sessions");
     for path in ["messages", "responses"] {
@@ -298,6 +309,11 @@ async fn rejects_invalid_keys_browser_requests_and_tools_before_opening_acp() {
         ] {
             assert_eq!(request.json(&body).send().await.unwrap().status(), 401);
         }
+        body["tool_choice"] = if path == "messages" {
+            json!({"type":"any"})
+        } else {
+            json!("required")
+        };
         body["tools"] = if path == "messages" {
             json!([{"name":"read_file","input_schema":{"type":"object"}}])
         } else {
@@ -343,7 +359,14 @@ async fn rejects_invalid_protocol_fields_and_headers_before_opening_acp() {
     let sessions = fixture.calls("sessions");
     for (path, field, value) in [
         ("messages", "max_tokens", json!(0)),
-        ("messages", "system", json!("instruction")),
+        ("messages", "system", json!([{"type":"image"}])),
+        ("messages", "model", json!("claude-kicooper-unlisted")),
+        ("messages", "tools", json!("invalid")),
+        (
+            "messages",
+            "messages",
+            json!([{"role":"assistant","content":[{"type":"tool_use","name":"Read"}]},{"role":"user","content":"ok"}]),
+        ),
         ("responses", "model", json!("not-listed")),
         ("responses", "previous_response_id", json!("resp_old")),
         ("responses", "store", json!(true)),
@@ -352,7 +375,7 @@ async fn rejects_invalid_protocol_fields_and_headers_before_opening_acp() {
         (
             "responses",
             "input",
-            json!([{"role":"user","content":"one"},{"role":"user","content":"two"}]),
+            json!([{"role":"user","content":"one"},{"role":"assistant","content":"two"}]),
         ),
     ] {
         let mut body = turn(path, false);
@@ -372,8 +395,10 @@ async fn rejects_invalid_protocol_fields_and_headers_before_opening_acp() {
             .bearer_auth(fixture.proxy.local_key())
             .json(&messages),
         fixture
-            .post("messages")
-            .header("anthropic-beta", "any")
+            .client
+            .post(fixture.url("messages"))
+            .bearer_auth(fixture.proxy.local_key())
+            .header("anthropic-version", "unknown")
             .json(&messages),
         fixture
             .post("messages")
@@ -553,6 +578,7 @@ async fn cc_switch_import_uses_the_live_proxy_and_application_base_url() {
     assert!(proxy.cc_switch_url("other", "fast").is_err());
     assert!(proxy.cc_switch_url("codex", "unknown").is_err());
     for (app, suffix, format, model) in [
+        ("claude", "", "anthropic", "kiro-default"),
         ("claude", "", "anthropic", "fast"),
         ("codex", "/v1", "openai_responses", "kiro-default"),
     ] {
@@ -572,14 +598,120 @@ async fn cc_switch_import_uses_the_live_proxy_and_application_base_url() {
         assert_eq!(params["app"], app);
         assert_eq!(params["endpoint"], format!("http://{}{suffix}", proxy.addr));
         assert_eq!(params["apiFormat"], format);
-        assert_eq!(params["model"], model);
         assert!(params["apiKey"] == proxy.local_key());
+        if app == "claude" && model == "kiro-default" {
+            assert!(!params.contains_key("model"));
+        } else {
+            assert_eq!(params["model"], model);
+        }
         for alias in ["haikuModel", "sonnetModel", "opusModel", "fableModel"] {
+            assert!(!params.contains_key(alias));
+        }
+        if app == "claude" {
+            let config = STANDARD.decode(params["config"].as_bytes()).unwrap();
             assert_eq!(
-                params.get(alias).map(|v| v.as_ref()),
-                (app == "claude").then_some(model)
+                serde_json::from_slice::<Value>(&config).unwrap(),
+                json!({"env":{"CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY":"1"}})
             );
+        } else {
+            assert!(!params.contains_key("config"));
         }
     }
+    fixture.stop().await;
+}
+
+#[tokio::test]
+async fn claude_code_discovers_and_selects_a_kiro_model_with_text_history() {
+    let fixture = Fixture::start().await;
+    let catalog: Value = fixture
+        .client
+        .get(fixture.url("models?limit=1000"))
+        .bearer_auth(fixture.proxy.local_key())
+        .header("anthropic-version", "2023-06-01")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let external = &catalog["data"][2];
+    assert_eq!(external["display_name"], "external-1");
+    assert!(external["id"].as_str().unwrap().contains("claude"));
+    assert_eq!(catalog["last_id"], external["id"]);
+    let payload = json!({
+        "model":external["id"], "stream":true, "max_tokens":64000,
+        "system":[{"type":"text","text":"Answer briefly","cache_control":{"type":"ephemeral"}}],
+        "messages":[
+            {"role":"user","content":"first"},
+            {"role":"assistant","content":[{"type":"text","text":"reply"}]},
+            {"role":"user","content":[{"type":"text","text":"question"}]},
+            {"role":"system","content":[{"type":"text","text":"reminder"}]}],
+        "metadata":{"user_id":"private-user"},
+        "tools":[{"name":"private-tool","input_schema":{"type":"object"}}],
+        "thinking":{"type":"adaptive"},"output_config":{"effort":"high"},"context_management":{"edits":[]}
+    });
+    let stream = fixture
+        .post("messages?beta=true")
+        .header("anthropic-version", "2023-06-01")
+        .header(
+            "anthropic-beta",
+            "claude-code-20250219,interleaved-thinking-2025-05-14",
+        )
+        .json(&payload)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(stream.contains("event: message_stop"));
+    let selection: Value = serde_json::from_str(&fixture.calls("selections")).unwrap();
+    assert_eq!(selection["params"]["value"], "external-1");
+    let prompt: Value = serde_json::from_str(&fixture.calls("prompts")).unwrap();
+    let text = prompt["params"]["prompt"][0]["text"].as_str().unwrap();
+    assert!(text.contains("[system]\nAnswer briefly"));
+    assert!(text.contains("[user]\nfirst\n\n[assistant]\nreply\n\n[user]\nquestion"));
+    assert!(!text.contains("private-"));
+    assert_eq!(fixture.proxy.snapshot()["recent"][0]["model"], "external-1");
+    fixture.stop().await;
+}
+
+#[tokio::test]
+async fn codex_accepts_client_metadata_and_tools_without_forwarding_them_to_acp() {
+    let fixture = Fixture::start().await;
+    let payload = json!({
+        "model":"kiro-default","store":false,"stream":true,
+        "instructions":"Respond concisely",
+        "input":[
+            {"type":"message","role":"developer","content":[{"type":"input_text","text":"context"}]},
+            {"type":"message","role":"user","content":[{"type":"input_text","text":"environment"}]},
+            {"type":"message","role":"user","content":[{"type":"input_text","text":"question"}]}],
+        "tools":[{"type":"function","name":"private-tool","parameters":{"type":"object"}},{"type":"web_search"}],
+        "tool_choice":"auto","parallel_tool_calls":true,
+        "reasoning":{"effort":"high"},"include":["reasoning.encrypted_content"],
+        "prompt_cache_key":"private-cache","client_metadata":{"session":"private-id"}
+    });
+    let stream = fixture
+        .post("responses")
+        .json(&payload)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(stream.contains("event: response.completed"));
+    let prompt: Value = serde_json::from_str(&fixture.calls("prompts")).unwrap();
+    let text = prompt["params"]["prompt"][0]["text"].as_str().unwrap();
+    assert!(text.contains("[system]\nRespond concisely"));
+    assert!(text.contains("[developer]\ncontext"));
+    assert!(text.contains("[user]\nenvironment\n\n[user]\nquestion"));
+    assert!(!text.contains("private-"));
     fixture.stop().await;
 }

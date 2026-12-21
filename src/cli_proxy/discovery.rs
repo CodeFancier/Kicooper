@@ -17,7 +17,7 @@ const ENDPOINTS: &[(&str, &str, &str)] = &[
     (
         "POST",
         MESSAGES_PATH,
-        "Anthropic Messages. Send model, one user message in messages and a positive max_tokens.",
+        "Anthropic Messages. Send model, messages and a positive max_tokens.",
     ),
     (
         "GET",
@@ -30,10 +30,12 @@ const ENDPOINTS: &[(&str, &str, &str)] = &[
 
 pub(super) async fn llms() -> String {
     let mut text = format!(
-        "# Kicooper\n\n> Local Kiro CLI proxy for single-turn text requests.\n\n\
+        "# Kicooper\n\n> Local Kiro CLI proxy for text conversations.\n\n\
          {AUTH}\n\n\
          Send JSON with model `{DEFAULT_MODEL}` or an ID from {MODELS_PATH}. \
-         Set stream to true for SSE. System prompts and client tools are unsupported.\n\n\
+         Set stream to true for SSE. Send text history with each request. \
+         System and developer instructions are included as labeled text. \
+         Tool calls and attachments are unsupported.\n\n\
          {MESSAGES_PATH} requires the header `anthropic-version: {ANTHROPIC_VERSION}`.\n\n\
          ## Endpoints\n\n"
     );
@@ -55,8 +57,8 @@ pub(super) async fn agent() -> Json<Value> {
         "authentication": AUTH,
         "default_model": DEFAULT_MODEL,
         "capabilities": {
-            "streaming": true, "text_only": true, "multi_turn": false,
-            "system_prompts": false, "client_tools": false
+            "streaming": true, "text_only": true, "multi_turn": true,
+            "server_side_history": false, "system_prompts": true, "client_tools": false
         },
         "endpoints": endpoints
     }))

@@ -90,11 +90,16 @@ The proxy stays running when its window is closed. Stopping it with the dashboar
 
 ### Import into CC Switch
 
-Install [CC Switch](https://github.com/farion1231/cc-switch) on the same computer. Start the proxy in the Kicooper desktop app and choose **快速接入 CC Switch**. Select **Claude Code** or **Codex**, choose a model, then click **导入到 CC Switch**. Review the local address and confirm the import in CC Switch.
+Install [CC Switch](https://github.com/farion1231/cc-switch) on the same computer. Start the proxy in the Kicooper desktop app and choose **快速接入 CC Switch**. Select **Claude Code** or **Codex**, then click **导入到 CC Switch**. Review the local address and confirm the import in CC Switch. Activate the new provider and restart the client.
+
+- **Claude Code** uses the proxy root. Leave **在 Claude Code 中选择** selected to enable gateway discovery without pinning a model. Run `/model` and pick a Kiro model marked **From gateway**, or use `claude --model <Kiro ID>`. An optional selection during import sets just the initial model. It leaves the Haiku, Sonnet, Opus and Fable aliases unset.
+- **Codex** uses the `/v1` base and the selected model. Choose `kiro-default` to follow Kiro CLI.
+
+If you used an older import that pinned every Claude tier, import again and activate the new entry. The desktop app sends the temporary key via the registered `ccswitch://` handler. Update the key after restarting the proxy.
 
 CC Switch 4.0.10 or later downloads the Kicooper logo from GitHub during import and saves it as the provider icon. If the download fails, CC Switch displays the initial **K**.
 
-The desktop app passes the temporary key and model through the registered `ccswitch://` handler. Claude Code uses the proxy root for Messages and maps its model aliases to the selected model. Codex uses the `/v1` base for Responses. Update the provider key after restarting the proxy. Importing a provider does not enable multi-turn chat, system prompts or coding tools. Clients that require those features can still fail.
+The gateway lists the models available to the signed-in Kiro CLI. On Anthropic discovery requests, a model ID without `claude` gets a `claude-kicooper-` prefix so the picker can display it under its original name. Messages requests resolve the ID back to the advertised Kiro model. Built-in Claude names are matched by family and version, allowing dots, hyphens and date suffixes. If a built-in name has no unique match, the proxy uses the Kiro CLI default. Check **用量查询** for the resolved model.
 
 ## Local API
 
@@ -111,13 +116,15 @@ All endpoints require either `Authorization: Bearer <temporary-key>` or `x-api-k
 | `POST /v1/responses` | OpenAI Responses-format text requests. |
 | `POST /v1/messages` | Anthropic Messages-format text requests; also requires `anthropic-version: 2023-06-01`. |
 
-Both generation endpoints support JSON and SSE. Each generation request creates an independent, single-turn text session. Multi-turn history, system prompts and client-side tool calls are unsupported. Share the API key only with trusted local applications.
-
 The two discovery endpoints use the proxy root URL, without `/v1`. Neither opens a CLI session or consumes credits.
 
 ```sh
 curl http://127.0.0.1:8337/.well-known/agent.json -H "Authorization: Bearer $KICOOPER_API_KEY"
 ```
+
+Both generation endpoints support JSON and SSE. Each request opens a fresh ACP session. Text history, system messages and developer instructions supplied by the client are included as labeled text in one prompt. The proxy keeps no conversation state between requests. Share the API key only with trusted local applications.
+
+The bridge supports text conversations. It accepts the clients’ optional tool declarations and generation hints but does not pass tool schemas or reasoning settings to Kiro. Requests requiring tool execution, tool results, attachments, stored responses or server-side continuation are unsupported. Use a new text conversation if an existing thread contains tool calls.
 
 ### Query usage
 
