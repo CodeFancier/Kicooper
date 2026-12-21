@@ -37,6 +37,39 @@ async function capture(page, name) {
   if (dir) await page.screenshot({ path: join(dir, name + ".png") });
 }
 
+async function openQuickConnect(page) {
+  await page.getByRole("button", { name: /^快速接入/ }).click();
+  await page.getByRole("heading", { name: "快速接入" }).waitFor();
+}
+
+test("the tray dashboard fits without scrolling and groups connection options", async t => {
+  const page = await preview(t);
+  for (const size of [{ width: 320, height: 480 }, { width: 440, height: 600 }]) {
+    await page.setViewportSize(size);
+    assert.ok(await page.locator(".kp-body").evaluate(el =>
+      el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight));
+  }
+  assert.equal(await page.getByRole("button", { name: /^(Responses|Messages)$/ }).count(), 0);
+  await openQuickConnect(page);
+  assert.ok(await page.getByRole("button", { name: "CC Switch", exact: true, pressed: true }).isVisible());
+  await page.keyboard.press("Escape");
+  await page.getByRole("heading", { name: "本机代理已就绪" }).waitFor();
+});
+
+test("before startup only logs are available in the toolbar and a changed account needs confirmation", async t => {
+  const page = await preview(t, "?cli=changed", "请确认当前账户");
+  const tools = page.getByRole("navigation", { name: "工具" });
+  assert.deepEqual(await tools.getByRole("button").allTextContents(), ["运行日志"]);
+  assert.equal(await page.getByRole("switch").count(), 0);
+  assert.equal(await page.getByRole("button", { name: /^快速接入/ }).count(), 0);
+  await page.getByRole("button", { name: /dev@example.com/ }).click();
+  await page.getByText("当前账户").waitFor();
+  await page.getByRole("button", { name: "返回主页" }).click();
+  await page.getByRole("button", { name: "确认账户并启动" }).click();
+  await tools.getByRole("button", { name: "单轮对话" }).waitFor();
+  await tools.getByRole("button", { name: "用量查询" }).waitFor();
+});
+
 test("the model count opens the CLI list and the account opens login details", async t => {
   const page = await preview(t);
   const button = name => page.getByRole("button", { name, exact: true });
@@ -64,18 +97,21 @@ test("the model count opens the CLI list and the account opens login details", a
   await search.press("Escape");
   assert.equal(await rows.count(), 3);
   await button("返回主页").click();
+  assert.ok((await button("3 个模型").innerText()).includes(model));
   await page.getByRole("button", { name: /dev@example.com/ }).click();
   await page.getByRole("heading", { name: "Kiro CLI 登录" }).waitFor();
   assert.equal(await page.getByRole("combobox").count(), 0);
   await button("返回主页").click();
-  for (const name of ["Responses", "Messages", "单轮对话"]) {
+  await openQuickConnect(page);
+  for (const name of ["Responses", "Messages"]) {
     await button(name).click();
     assert.equal(await page.getByRole("combobox").inputValue(), model);
-    if (await page.getByRole("textbox").count() === 0) {
-      assert.ok((await page.locator("pre").innerText()).includes(model));
-    }
-    await button("返回主页").click();
+    assert.ok((await page.locator("pre").innerText()).includes(model));
   }
+  await button("返回主页").click();
+  await button("单轮对话").click();
+  assert.equal(await page.getByRole("combobox").inputValue(), model);
+  await button("返回主页").click();
 });
 
 test("the selected model can be reset in a narrow dark window", async t => {
@@ -150,13 +186,22 @@ test("the dashboard shows and copies the current key only while the proxy is run
   await button("隐藏密钥").click();
   assert.equal(await key.textContent(), mask);
 
+  await openQuickConnect(page);
   for (const endpoint of ["Responses", "Messages"]) {
     await button(endpoint).click();
+    assert.equal(await button(endpoint).getAttribute("aria-pressed"), "true");
     assert.equal(await key.textContent(), mask);
+    const url = "http://127.0.0.1:8337/v1/" + endpoint.toLowerCase();
+    assert.equal(await copy("复制地址"), url);
     assert.equal(await copy("复制密钥"), secret);
-    assert.ok(!(await copy("复制示例")).includes(secret));
-    await button("返回主页").click();
+    const example = await copy("复制示例");
+    assert.ok(example.includes(url));
+    assert.ok(!example.includes(secret));
+    await button("显示密钥").click();
+    await page.getByText(secret, { exact: true }).waitFor();
   }
+  await button("返回主页").click();
+  assert.equal(await key.textContent(), mask);
   await page.setViewportSize({ width: 320, height: 480 });
   await page.emulateMedia({ colorScheme: "dark" });
   await button("显示密钥").click();
@@ -357,7 +402,7 @@ test("CC Switch imports only the selected application and model on explicit clic
     };
   });
   await page.goto(origin);
-  await page.getByRole("button", { name: "快速接入 CC Switch" }).click();
+  await openQuickConnect(page);
   assert.ok(await page.getByRole("radio", { name: "Claude Code" }).isChecked());
   await page.getByText("http://127.0.0.1:9100", { exact: true }).waitFor();
   const model = page.getByRole("combobox", { name: "选择模型" });

@@ -83,13 +83,15 @@ The macOS build uses [ad-hoc signing](https://v2.tauri.app/distribute/sign/macos
 
 1. Open Kicooper from the tray or menu bar, verify your Kiro CLI account, and start the proxy.
 2. Copy the address and API key from the dashboard. The default address is `http://127.0.0.1:8337`. The eye button reveals the key, and the copy button works even when the key is masked.
-3. Choose a model or use the CLI default. For the curl examples in Responses and Messages, set `KICOOPER_API_KEY` in your shell to the copied key.
+3. Click the **模型** row to choose a model or follow the CLI default. Open **快速接入** and select **Responses** or **Messages** for curl examples. Set `KICOOPER_API_KEY` in your shell to the copied key before running an example.
+
+The bottom shortcuts open single-turn chat (**单轮对话**), usage (**用量查询**) and runtime logs (**运行日志**). Logs remain available when the proxy is stopped.
 
 The proxy stays running when its window is closed. Stopping it with the dashboard switch invalidates the key. Each start generates a new key, so update your client after restarting. You can enable automatic startup or change the port in Preferences. Startup checks the login and model list without generating a response. Inference requests may consume your Kiro quota.
 
 ### Import into CC Switch
 
-Install [CC Switch](https://github.com/farion1231/cc-switch) on the same computer. Start the proxy in the Kicooper desktop app and choose **快速接入 CC Switch**. Select **Claude Code** or **Codex**, then click **导入到 CC Switch**. Review the local address and confirm the import in CC Switch. Activate the new provider and restart the client.
+Install [CC Switch](https://github.com/farion1231/cc-switch) on the same computer. Start the proxy in the Kicooper desktop app and open **快速接入**. Under **CC Switch**, select **Claude Code** or **Codex**, then click **导入到 CC Switch**. Review the local address and confirm the import in CC Switch. Activate the new provider and restart the client.
 
 - **Claude Code** uses the proxy root. Leave **在 Claude Code 中选择** selected to enable gateway discovery without pinning a model. Run `/model` and pick a Kiro model marked **From gateway**, or use `claude --model <Kiro ID>`. An optional selection during import sets just the initial model. It leaves the Haiku, Sonnet, Opus and Fable aliases unset.
 - **Codex** uses the `/v1` base and the selected model. Choose `kiro-default` to follow Kiro CLI.
