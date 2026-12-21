@@ -19,6 +19,8 @@ Local application  →  Kicooper proxy  →  Kiro CLI (ACP V3)
 
 - **Local proxy** — start and stop the service from the desktop app; no terminal needs to remain open.
 - **Model management** — discover, search, select, and copy available model IDs, or follow the CLI default (`kiro-default`).
+- **Request statistics** — compare request counts and percentages by model across both APIs or for one endpoint.
+- **Runtime logs** — review proxy events and request outcomes, filter by severity, and copy the visible entries.
 - **Developer-friendly API** — JSON and SSE streaming responses, ready-to-copy request examples, and a built-in single-turn chat.
 - **Local access** — listens on loopback by default and uses a temporary API key.
 
@@ -125,7 +127,7 @@ The bridge supports text conversations. It accepts the clients’ optional tool 
 
 ### Query usage
 
-Open **用量查询** on the running dashboard and choose all endpoints, Responses, or Messages. The copy button provides the matching curl command.
+Open **用量查询** on the running dashboard and choose all endpoints, Responses, or Messages. The **模型请求量** chart ranks models by request count and shows each model's share of the selected traffic. The copy button provides the matching curl command.
 
 ```sh
 curl http://127.0.0.1:8337/v1/usage -H "Authorization: Bearer $KICOOPER_API_KEY"
@@ -135,12 +137,20 @@ curl http://127.0.0.1:8337/v1/usage/messages -H "x-api-key: $KICOOPER_API_KEY"
 The combined response contains `total` and `endpoints` keyed by `/v1/messages` and `/v1/responses`. Each single-endpoint route returns one counter object like this one.
 
 ```json
-{"requests":4,"active":1,"completed":2,"failed":1,"cancelled":0,"reported":2,"credits":0.75}
+{"requests":4,"model_requests":{"auto":3,"claude-sonnet-4.5":1},"active":1,"completed":2,"failed":1,"cancelled":0,"reported":2,"credits":0.75}
 ```
 
 Counters start at proxy startup and reset on restart. They include JSON and streaming generation requests after initial validation. Authentication failures, rate-limit rejections, model listings and usage queries are excluded. Only the latest 30 activity details are retained across both endpoints. This limit does not affect totals.
 
+`model_requests` groups requests by resolved Kiro model ID. An in-flight request using the CLI default counts under `kiro-default` until Kiro reports its selection. If no selection is available, it stays under `kiro-default`.
+
 `reported` counts requests with credit data from Kiro CLI. `credits` sums those reports and is `null` when none are available. This local view cannot determine the remaining account quota or exact token counts.
+
+### Runtime logs
+
+Open **运行日志** from the dashboard, even when the proxy is stopped. The newest entries appear first. Use the severity selector to filter by information, warnings or errors. You can pause automatic refresh and copy the filtered entries.
+
+The desktop app keeps the latest 200 events in memory across proxy restarts and clears them on exit. Events include CLI login checks, proxy starts and stops, rejected requests, and generation results with model, protocol and duration. Logs exclude API keys, account details, prompts, replies and raw CLI output. Only the desktop app can read the log buffer.
 
 ## Troubleshooting
 

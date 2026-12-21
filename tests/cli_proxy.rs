@@ -1,7 +1,7 @@
 #![cfg(unix)]
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use kicooper::{cli_identity, cli_proxy::Proxy};
+use kicooper::{cli_identity, cli_proxy::Proxy, runtime_log::RuntimeLog};
 use reqwest::{Client, RequestBuilder};
 use serde_json::{Value, json};
 use std::{fs, net::SocketAddr, os::unix::fs::PermissionsExt, time::Duration};
@@ -43,6 +43,7 @@ printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id"
 
 struct Fixture {
     proxy: Proxy,
+    log: RuntimeLog,
     dir: TempDir,
     client: Client,
 }
@@ -60,14 +61,22 @@ impl Fixture {
         )
         .unwrap();
         let identity = cli_identity::read(&binary).await.unwrap().unwrap();
-        let proxy = Proxy::start(binary, identity, 0).await.unwrap();
+        let log = RuntimeLog::default();
+        let proxy = Proxy::start_with_log(binary, identity, 0, log.clone())
+            .await
+            .unwrap();
         assert!(proxy.addr.ip().is_loopback() && proxy.running());
         let client = Client::builder()
             .no_proxy()
             .timeout(Duration::from_secs(6))
             .build()
             .unwrap();
-        Self { proxy, dir, client }
+        Self {
+            proxy,
+            log,
+            dir,
+            client,
+        }
     }
 
     fn url(&self, path: &str) -> String {
@@ -214,6 +223,7 @@ async fn authenticates_and_serves_json_and_sse_through_fresh_cli_sessions() {
             assert_eq!(body["content"][0]["text"], "Hello 世界");
             assert_eq!(body["usage"], json!({"input_tokens":0,"output_tokens":0}));
         } else {
+            assert_eq!(body["model"], "kiro-default");
             assert_eq!(body["status"], "completed");
             assert_eq!(body["output"][0]["content"][0]["text"], "Hello 世界");
             assert_eq!(body.get("usage"), Some(&Value::Null));
@@ -274,7 +284,12 @@ async fn authenticates_and_serves_json_and_sse_through_fresh_cli_sessions() {
     assert_eq!(stats["key_suffix"], &key[key.len() - 4..]);
     assert_eq!(stats["completed"], 4);
     assert_eq!(stats["usage"]["total"]["credits"], 1.0);
+    assert_eq!(stats["usage"]["total"]["model_requests"], json!({"fast":4}));
     for path in ["/v1/messages", "/v1/responses"] {
+        assert_eq!(
+            stats["usage"]["endpoints"][path]["model_requests"],
+            json!({"fast":2})
+        );
         assert_eq!(stats["usage"]["endpoints"][path]["reported"], 2);
         assert_eq!(stats["usage"]["endpoints"][path]["credits"], 0.5);
     }
@@ -282,10 +297,20 @@ async fn authenticates_and_serves_json_and_sse_through_fresh_cli_sessions() {
     assert_eq!(stats["recent"][0]["credits"], 0.25);
     assert!(stats["recent"][0].get("input_tokens").is_none());
     assert!(stats["recent"][0].get("output_tokens").is_none());
+    let log = fixture.log.clone();
+    let entries = log.snapshot();
+    assert_eq!(entries[0]["model"], "fast");
+    assert_eq!(entries[0]["stream"], true);
+    assert_eq!(entries[0]["level"], "info");
+    assert_eq!(entries[1]["stream"], false);
+    assert_eq!(entries[4]["level"], "warn");
+    assert!(entries[4]["message"].as_str().unwrap().contains("401"));
     for secret in [key, "first@example.org", "private text", "Hello"] {
         assert!(!stats.to_string().contains(secret));
+        assert!(!json!(entries).to_string().contains(secret));
     }
     fixture.stop().await;
+    assert_eq!(log.snapshot()[0]["message"], "代理已停止");
 }
 
 #[tokio::test]
@@ -442,6 +467,9 @@ async fn partial_cli_text_never_becomes_a_successful_response() {
     }
     let stats = fixture.proxy.snapshot();
     assert_eq!(stats["failed"], 4);
+    assert_eq!(stats["usage"]["total"]["model_requests"], json!({"fast":4}));
+    assert_eq!(fixture.log.snapshot()[0]["level"], "error");
+    assert_eq!(fixture.log.snapshot()[0]["reason"], "interrupted");
     assert_eq!(stats["usage"]["total"]["reported"], 0);
     assert_eq!(stats["usage"]["total"].get("credits"), Some(&Value::Null));
     assert_eq!(stats["completed"], 0);
@@ -514,12 +542,60 @@ async fn stopping_interrupts_a_live_stream_without_reporting_success() {
     }
     assert_eq!(fixture.proxy.snapshot()["active"], 1);
     assert_eq!(
+        fixture.proxy.snapshot()["usage"]["total"]["model_requests"],
+        json!({"fast":1})
+    );
+    assert_eq!(
         fixture.proxy.snapshot()["usage"]["endpoints"]["/v1/responses"]["active"],
         1
     );
     fixture.stop().await;
     stream.extend_from_slice(&response.bytes().await.unwrap());
     assert!(!String::from_utf8_lossy(&stream).contains("response.completed"));
+}
+
+#[tokio::test]
+async fn cancelled_streams_count_once_and_busy_rejections_only_appear_in_logs() {
+    let fixture = Fixture::start().await;
+    let mut body = turn("responses", true);
+    body["input"] = "wait".into();
+    let send = || fixture.post("responses").json(&body).send();
+    let (first, second) = tokio::join!(send(), send());
+    let streams = [first.unwrap(), second.unwrap()];
+    assert!(streams.iter().all(|s| s.status() == 200));
+    assert_eq!(send().await.unwrap().status(), 429);
+    let snapshot = fixture.proxy.snapshot();
+    assert_eq!(snapshot["active"], 2);
+    assert_eq!(
+        snapshot["usage"]["total"]["model_requests"],
+        json!({"fast":2})
+    );
+    assert!(
+        fixture.log.snapshot()[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("429")
+    );
+
+    drop(streams);
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while fixture.proxy.snapshot()["active"] != 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let snapshot = fixture.proxy.snapshot();
+    assert_eq!(snapshot["cancelled"], 2);
+    assert_eq!(snapshot["usage"]["total"]["requests"], 2);
+    assert_eq!(
+        snapshot["usage"]["total"]["model_requests"],
+        json!({"fast":2})
+    );
+    let entries = fixture.log.snapshot();
+    assert_eq!(entries[0]["outcome"], "cancelled");
+    assert_eq!(entries[0]["level"], "warn");
+    fixture.stop().await;
 }
 
 #[tokio::test]
@@ -554,9 +630,13 @@ async fn usage_is_authenticated_and_outlives_recent_activity() {
     assert_eq!(usage, snapshot["usage"]);
     assert_eq!(
         usage["total"],
-        json!({"requests":31,"completed":31,"failed":0,"cancelled":0,"active":0,"reported":31,"credits":7.75})
+        json!({"requests":31,"completed":31,"failed":0,"cancelled":0,"active":0,"reported":31,"credits":7.75,"model_requests":{"fast":31}})
     );
     assert_eq!(usage["endpoints"]["/v1/responses"]["requests"], 0);
+    assert_eq!(
+        usage["endpoints"]["/v1/responses"]["model_requests"],
+        json!({})
+    );
     for name in ["messages", "responses"] {
         let counts: Value = query(&format!("usage/{name}"))
             .send()
@@ -568,6 +648,62 @@ async fn usage_is_authenticated_and_outlives_recent_activity() {
         assert_eq!(counts, usage["endpoints"][format!("/v1/{name}")]);
     }
     assert_eq!(fixture.calls("sessions").lines().count(), 32);
+    fixture.stop().await;
+}
+
+#[tokio::test]
+async fn model_counts_use_cli_selections_and_exclude_rejected_requests() {
+    let fixture = Fixture::start().await;
+    for (path, model) in [
+        ("messages", "claude-kicooper-external-1"),
+        ("messages", "claude-opus-5-5"),
+        ("responses", "external-1"),
+    ] {
+        let mut body = turn(path, false);
+        body["model"] = model.into();
+        fixture
+            .post(path)
+            .json(&body)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+    }
+    for invalid in [
+        json!({"model":"private-model","input":"private prompt"}),
+        json!({"model":"fast","input":"private prompt","private-field":"sensitive"}),
+    ] {
+        assert_eq!(
+            fixture
+                .post("responses")
+                .json(&invalid)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            400
+        );
+    }
+    let snapshot = fixture.proxy.snapshot();
+    let usage = &snapshot["usage"];
+    assert_eq!(usage["total"]["requests"], 3);
+    assert_eq!(
+        usage["total"]["model_requests"],
+        json!({"fast":1,"external-1":2})
+    );
+    assert_eq!(
+        usage["endpoints"]["/v1/messages"]["model_requests"],
+        json!({"fast":1,"external-1":1})
+    );
+    assert_eq!(
+        usage["endpoints"]["/v1/responses"]["model_requests"],
+        json!({"external-1":1})
+    );
+    let entries = fixture.log.snapshot();
+    assert_eq!(entries[0]["level"], "warn");
+    assert!(!json!(entries).to_string().contains("private"));
+    assert!(usage.get("logs").is_none());
     fixture.stop().await;
 }
 

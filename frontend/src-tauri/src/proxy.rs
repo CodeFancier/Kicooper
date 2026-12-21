@@ -2,6 +2,7 @@
 use kicooper::{
     cli_identity::{self, Identity},
     cli_proxy::Proxy,
+    runtime_log::RuntimeLog,
 };
 use serde_json::{json, Value};
 use std::{
@@ -21,8 +22,16 @@ fn local_client() -> reqwest::Result<reqwest::Client> {
         .build()
 }
 
-#[derive(Default)]
 pub(crate) struct DesktopProxy(Mutex<Controller>);
+
+impl DesktopProxy {
+    pub(crate) fn new(log: RuntimeLog) -> Self {
+        Self(Mutex::new(Controller {
+            log,
+            ..Controller::default()
+        }))
+    }
+}
 
 #[derive(Default)]
 struct Controller {
@@ -30,7 +39,8 @@ struct Controller {
     identity: Option<Identity>,
     active: Option<Proxy>,
     revision: String,
-    notice: Option<String>,
+    notice: Option<&'static str>,
+    log: RuntimeLog,
     changed: bool,
     last_read: Option<Instant>,
     last_check_ms: Option<u128>,
@@ -39,6 +49,9 @@ struct Controller {
 impl Controller {
     async fn shutdown(&mut self) {
         if let Some(proxy) = self.active.take() {
+            if !proxy.running() {
+                self.log.warn("代理已中断，请重新确认 CLI 登录状态");
+            }
             proxy.stop().await;
         }
         self.last_check_ms = None;
@@ -48,18 +61,25 @@ impl Controller {
     async fn scan(&mut self) {
         let binary = cli_identity::locate();
         let (identity, notice) = match binary.as_deref() {
-            None => (None, Some("未找到 Kiro CLI，请先安装官方 CLI".to_owned())),
+            None => (None, Some("未找到 Kiro CLI，请先安装官方 CLI")),
             Some(path) => match cli_identity::read(path).await {
                 Ok(Some(account)) if account.identifiable() => (Some(account), None),
                 Ok(Some(account)) => (
                     Some(account),
-                    Some("CLI 暂未返回账户标识，请检查网络后重试".into()),
+                    Some("CLI 暂未返回账户标识，请检查网络后重试"),
                 ),
-                Ok(None) => (None, Some("请在终端完成 kiro-cli login".into())),
-                Err(e) => (None, Some(e.into())),
+                Ok(None) => (None, Some("请在终端完成 kiro-cli login")),
+                Err(e) => (None, Some(e)),
             },
         };
         let different = self.binary != binary || self.identity != identity;
+        if self.last_read.is_none() || different || self.notice != notice {
+            match notice {
+                Some(message) => self.log.warn(message),
+                None if self.identity.is_some() => self.log.warn("CLI 或登录账户已变化"),
+                None => self.log.info("Kiro CLI 登录检测通过"),
+            }
+        }
         if different || self.active.as_ref().is_some_and(|p| !p.running()) {
             if self.active.is_some() || self.identity.is_some() {
                 self.changed = true;
@@ -72,7 +92,15 @@ impl Controller {
         self.last_read = Some(Instant::now());
     }
 
-    async fn check(&mut self) -> Result<(), String> {
+    async fn check(&mut self) -> Result<(), &'static str> {
+        self.check_models()
+            .await
+            .inspect_err(|e| self.log.error(e))?;
+        self.log.info("本机代理鉴权通过，模型列表可用");
+        Ok(())
+    }
+
+    async fn check_models(&mut self) -> Result<(), &'static str> {
         let proxy = self.active.as_ref().ok_or("请先启动 CLI 代理")?;
         let start = Instant::now();
         let models: Value = local_client()
@@ -88,7 +116,7 @@ impl Controller {
             .await
             .map_err(|_| "模型清单格式异常")?;
         if models["data"][0]["id"] != "kiro-default" {
-            return Err("未找到 CLI 默认模型".into());
+            return Err("未找到 CLI 默认模型");
         }
         self.last_check_ms = Some(start.elapsed().as_millis());
         Ok(())
@@ -150,15 +178,16 @@ impl Controller {
                 if port < 1024 {
                     return Err("请使用 1024 至 65535 之间的端口".into());
                 }
-                let proxy = Proxy::start(binary, account, port)
+                self.log.info("正在启动本机代理");
+                let proxy = Proxy::start_with_log(binary, account, port, self.log.clone())
                     .await
-                    .map_err(|e| e.to_string())?;
+                    .inspect_err(|e| self.log.error(e))?;
                 self.active = Some(proxy);
                 self.changed = false;
                 self.revision = Uuid::new_v4().to_string();
                 if let Err(error) = self.check().await {
                     self.shutdown().await;
-                    return Err(error);
+                    return Err(error.into());
                 }
             }
             "check" => self.check().await?,
@@ -185,6 +214,12 @@ pub(crate) async fn proxy_action(
         .await
         .execute(&action, revision.as_deref(), port)
         .await
+}
+
+// Reading diagnostics must not wait for a login scan or startup to finish.
+#[tauri::command]
+pub(crate) fn proxy_logs(log: State<'_, RuntimeLog>) -> std::collections::VecDeque<Value> {
+    log.snapshot()
 }
 
 #[tauri::command]

@@ -173,6 +173,24 @@
 .kp-panel textarea {width:100%;background:var(--well);border-radius:12px;padding:11px 14px;display:block;resize:vertical;margin:16px 0 10px;max-height:185px;}
 .kp-totals {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));padding:18px 0;text-align:center;background:var(--well);margin-top:16px;border-radius:14px;}
 .kp-totals strong {font-size:21px;font-variant-numeric:tabular-nums;}
+.kp-chart {padding:17px 0 18px;border-bottom:1px solid var(--rule);font-size:13px;}
+.kp-chart li {margin-top:12px;}
+.kp-chart li .kp-between {display:flex;align-items:baseline;gap:4px 10px;margin-bottom:5px;}
+.kp-chart code {font-size:12px;overflow-wrap:anywhere;flex:1;min-width:0;}
+.kp-chart li span {font-variant-numeric:tabular-nums;white-space:nowrap;}
+.kp-chart li small {display:inline-block;min-width:46px;text-align:right;}
+.kp-bar {height:7px;background:var(--well);border-radius:5px;overflow:hidden;}
+.kp-bar div {height:100%;min-width:2px;background:var(--accent);border-radius:inherit;transition:width .25s var(--ease);}
+.kp-log-tools {position:sticky;top:0;background:var(--sheet);padding:12px 0;}
+.kp-log-tools .kp-link {margin-left:auto;}
+.kp-log-note {margin-top:12px;}
+.kp-logs li {padding:12px 0;font-size:13px;overflow-wrap:anywhere;}
+.kp-logs li + li {border-top:1px solid var(--rule);}
+.kp-log-meta {display:flex;align-items:center;gap:8px;margin-bottom:5px;font-size:12px;color:var(--hint);font-variant-numeric:tabular-nums;}
+.kp-log-meta span {color:var(--accent);background:var(--hint-bg);border-radius:5px;padding:1px 6px;}
+.kp-log-meta [data-level=warn] {color:var(--warn);background:color-mix(in srgb,var(--warn) 10%,var(--sheet));}
+.kp-log-meta [data-level=error] {color:var(--danger);background:color-mix(in srgb,var(--danger) 9%,var(--sheet));}
+.kp-logs small {margin-top:2px;}
 .kp-warning,.kp-failed {color:var(--danger);font-size:13px;overflow-wrap:anywhere;}
 .kp-warning {padding:12px;background:color-mix(in srgb,var(--danger) 7%,transparent);border-radius:12px;margin-top:15px;}
 .kp-warning button {margin-left:auto;}

@@ -227,6 +227,116 @@ test("usage filters session totals, recent activity and the API command", async 
   }
 });
 
+test("model bars show request counts and shares for the selected endpoint", async t => {
+  const page = await preview(t);
+  await page.getByRole("button", { name: "用量查询" }).click();
+  const chart = page.getByRole("region", { name: "各模型请求量" });
+  const rows = chart.getByRole("listitem");
+  await rows.first().waitFor();
+  assert.deepEqual(await rows.locator("code").allTextContents(), ["claude-sonnet-4.5", "auto", "claude-haiku-4.5"]);
+  assert.deepEqual(await rows.locator("span").allTextContents(), ["3 次 50%", "2 次 33.3%", "1 次 16.7%"]);
+  assert.equal(await rows.first().locator(".kp-bar div").evaluate(el => el.style.width), "50%");
+  await capture(page, "kicooper-usage");
+  await page.getByRole("combobox", { name: "查询接口" }).selectOption("/v1/responses");
+  assert.deepEqual(await rows.locator("code").allTextContents(), ["claude-sonnet-4.5", "auto"]);
+  assert.deepEqual(await rows.locator("span").allTextContents(), ["2 次 66.7%", "1 次 33.3%"]);
+  await page.setViewportSize({ width: 320, height: 480 });
+  await page.emulateMedia({ colorScheme: "dark" });
+  assert.ok(await page.locator(".kp-body").evaluate(el => el.scrollWidth <= el.clientWidth));
+});
+
+test("runtime logs filter and copy results and stay readable while the proxy is stopped", async t => {
+  const page = await preview(t);
+  const button = name => page.getByRole("button", { name, exact: true });
+  await button("运行日志").click();
+  const logs = page.getByRole("list", { name: "日志记录" });
+  await logs.getByText(/代理已启动/).waitFor();
+  await capture(page, "kicooper-logs");
+  const filter = page.getByRole("combobox", { name: "日志级别" });
+  await filter.selectOption("error");
+  assert.equal(await logs.getByRole("listitem").count(), 1);
+  await logs.getByText(/SSE · 连接中断 · 811 ms/).waitFor();
+  await button("暂停刷新").click();
+  await button("复制当前日志").click();
+  await page.getByText("已复制").waitFor();
+  const copied = await page.evaluate(() => navigator.clipboard.readText());
+  assert.match(copied, /错误.*Responses · claude-sonnet-4.5.*连接中断/);
+  assert.doesNotMatch(copied, /kp_|@|代理已启动|Messages/);
+  await filter.selectOption("warn");
+  await page.getByText("没有该级别的日志").waitFor();
+  await button("继续刷新").click();
+  await button("返回主页").click();
+  await page.getByRole("switch", { name: "停止代理" }).click();
+  await page.getByRole("switch", { name: "启动代理" }).waitFor();
+  await button("运行日志").click();
+  await logs.getByText("代理已停止").waitFor();
+  assert.ok((await logs.getByRole("listitem").first().textContent()).includes("代理已停止"));
+  await logs.getByText(/代理已启动/).waitFor();
+  await page.setViewportSize({ width: 320, height: 480 });
+  await page.emulateMedia({ colorScheme: "dark" });
+  assert.ok(await page.locator(".kp-body").evaluate(el => el.scrollWidth <= el.clientWidth));
+});
+
+test("a new proxy starts with an empty chart and the first chat uses the selected model", async t => {
+  const page = await preview(t, "?cli=ready", "本机代理未启动");
+  const button = name => page.getByRole("button", { name, exact: true });
+  await page.getByRole("switch", { name: "启动代理" }).click();
+  await button("用量查询").click();
+  await page.getByText("暂无模型请求").waitFor();
+  await button("返回主页").click();
+  await button("单轮对话").click();
+  await page.getByRole("combobox").selectOption("claude-haiku-4.5");
+  await page.getByRole("textbox").fill("private test prompt");
+  await button("发送").click();
+  await page.getByText(/这是模拟回复/).waitFor();
+  await button("返回主页").click();
+  await button("用量查询").click();
+  const chart = page.getByRole("region", { name: "各模型请求量" });
+  await chart.getByText("claude-haiku-4.5").waitFor();
+  assert.equal(await chart.locator("li span").textContent(), "1 次 100%");
+  await button("返回主页").click();
+  await button("运行日志").click();
+  await page.getByText("Responses · claude-haiku-4.5").waitFor();
+  assert.doesNotMatch(await page.locator(".kp-body").innerText(), /private test prompt|模拟回复/);
+});
+
+test("desktop log polling is on demand, survives a stop and respects pause", async t => {
+  const page = await browser.newPage({ reducedMotion: "reduce" });
+  t.after(() => page.close());
+  page.setDefaultTimeout(6000);
+  await page.clock.install();
+  await page.addInitScript(() => {
+    window.isTauri = true;
+    window.logReads = 0;
+    window.__TAURI_INTERNALS__ = {
+      async invoke(command) {
+        if (command === "proxy_action") return window.logReads
+          ? { state: "ready", revision: "stopped", service: null }
+          : { state: "running", revision: "up", service: { url: "http://127.0.0.1:8337", key_suffix: "1234", models: [] } };
+        if (command !== "proxy_logs") throw new Error(command);
+        const message = ["代理已启动", "代理已停止", "代理端口不可用"][window.logReads++];
+        return [{ at: Date.now(), level: "info", message }];
+      },
+    };
+  });
+  await page.goto(origin);
+  await page.getByRole("heading", { name: "本机代理已就绪" }).waitFor();
+  assert.equal(await page.evaluate(() => window.logReads), 0);
+  await page.getByRole("button", { name: "运行日志" }).click();
+  await page.getByText("代理已启动").waitFor();
+  await page.clock.fastForward(4000);
+  await page.getByText("代理已停止").waitFor();
+  await page.getByRole("button", { name: "暂停刷新" }).click();
+  await page.clock.fastForward(10000);
+  assert.equal(await page.evaluate(() => window.logReads), 2);
+  await page.getByRole("button", { name: "继续刷新" }).click();
+  await page.getByText("代理端口不可用").waitFor();
+  await page.getByRole("button", { name: "返回主页" }).click();
+  await page.getByRole("heading", { name: "本机代理未启动" }).waitFor();
+  await page.clock.fastForward(4000);
+  assert.equal(await page.evaluate(() => window.logReads), 3);
+});
+
 test("CC Switch imports only the selected application and model on explicit click", async t => {
   const page = await browser.newPage({ viewport: { width: 440, height: 600 }, reducedMotion: "reduce" });
   t.after(() => page.close());

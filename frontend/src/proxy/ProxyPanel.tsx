@@ -1,16 +1,16 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
-  Activity, ArrowLeft, ArrowUp, Check, ChevronRight, CircleAlert, Copy, ExternalLink, Eye, EyeOff,
-  KeyRound, Layers, Link2, LoaderCircle, Minus, Power, RefreshCw, Search, Settings2,
+  ArrowLeft, ArrowUp, ChartColumn, Check, ChevronRight, CircleAlert, Copy, ExternalLink, Eye, EyeOff,
+  KeyRound, Layers, Link2, LoaderCircle, Minus, Pause, Play, Power, RefreshCw, ScrollText, Search, Settings2,
   Sun, Terminal, TextCursorInput, UserRound, X,
 } from "lucide-react";
-import { command, copySecret, demo, readSecret, sendText, type Command, type Snapshot } from "./runtime";
+import { command, copySecret, demo, readLogs, readSecret, sendText, type Command, type LogEntry, type Snapshot, type Usage } from "./runtime";
 import brand from "../assets/kicooper-logo-transparent.png";
 import "./proxy.css";
 
 const titles = { home: "Kicooper", settings: "偏好设置", identity: "Kiro CLI 登录", models: "模型列表",
-  responses: "Responses", messages: "Messages", activity: "用量查询", connect: "快速接入 CC Switch", test: "单轮对话" };
+  responses: "Responses", messages: "Messages", activity: "用量查询", logs: "运行日志", connect: "快速接入 CC Switch", test: "单轮对话" };
 const followCli = "kiro-default";
 type View = keyof typeof titles;
 const labels = { running: "本机代理已就绪", ready: "本机代理未启动", missing: "未找到 Kiro CLI",
@@ -266,6 +266,84 @@ function Chat({data,model,onModel}:{data: Snapshot; model:string;onModel:(model:
   </form>;
 }
 
+const levels = { info: "信息", warn: "警告", error: "错误" };
+const logTime = new Intl.DateTimeFormat("zh-CN", {
+  month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false,
+});
+
+function RuntimeLogs() {
+  const [entries, setEntries] = useState<LogEntry[]>();
+  const [level, setLevel] = useState("");
+  const [paused, setPaused] = useState(false);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    if (paused) return;
+    let active = true;
+    let timer: number;
+    async function refresh() {
+      try {
+        const next = await readLogs();
+        if (active) { setEntries(next); setFailed(false); }
+      } catch {
+        if (active) setFailed(true);
+      }
+      if (active) timer = window.setTimeout(refresh, 3500);
+    }
+    void refresh();
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [paused]);
+
+  const rows = (entries ?? []).filter(row => !level || row.level === level).map(row => {
+    const time = logTime.format(row.at);
+    if ("message" in row) return { time, level: row.level, message: row.message, detail: "" };
+    const result = reasons[row.reason ?? ""] ?? outcomes[row.outcome];
+    return { time, level: row.level, message: row.protocol + " · " + row.model,
+      detail: [row.stream ? "SSE" : "JSON", result, row.duration_ms + " ms"].join(" · ") };
+  });
+  const lines = rows.map(row => [row.time, levels[row.level], row.message, row.detail].filter(Boolean).join("  "));
+  return <>
+    <div className="kp-line kp-log-tools">
+      <select aria-label="日志级别" value={level} onChange={e => setLevel(e.target.value)}>
+        <option value="">全部级别</option>
+        {Object.entries(levels).map(([value, name]) => <option key={value} value={value}>{name}</option>)}
+      </select>
+      <button className="kp-link" disabled={!entries} onClick={() => setPaused(!paused)}>
+        {paused ? <><Play size={14}/>继续刷新</> : <><Pause size={14}/>暂停刷新</>}
+      </button>
+      {rows.length > 0 && <CopyAction key={level} name="复制当前日志" value={lines.join("\n")}/>}
+    </div>
+    <small className="kp-log-note">仅保留最近 200 条，退出应用后清除</small>
+    {failed ? <p className="kp-warning" role="alert">{paused ? "日志读取失败，已暂停刷新" : "日志读取失败，将自动重试"}</p> :
+      !entries ? <p className="kp-empty" role="status">正在读取日志</p> :
+      !rows.length && <p className="kp-empty" role="status">{level ? "没有该级别的日志" : "暂无运行日志"}</p>}
+    <ul className="kp-logs" aria-label="日志记录">
+      {rows.map((row, i) => <li key={row.time + "-" + i}>
+        <div className="kp-log-meta"><span data-level={row.level}>{levels[row.level]}</span><time>{row.time}</time></div>
+        <div>{row.message}</div>
+        {row.detail && <small>{row.detail}</small>}
+      </li>)}
+    </ul>
+  </>;
+}
+
+function ModelChart({usage}: {usage: Usage}) {
+  const models = Object.entries(usage.model_requests).sort(([a, x], [b, y]) => y - x || a.localeCompare(b));
+  return <section className="kp-chart" aria-label="各模型请求量">
+    <div className="kp-between"><strong>模型请求量</strong><small>{models.length} 个模型</small></div>
+    {!models.length && <p className="kp-empty">暂无模型请求</p>}
+    <ul>
+      {models.map(([model, count]) => {
+        const share = count / usage.requests;
+        const percent = share < 0.001 ? "<0.1%" : share.toLocaleString("zh-CN", { style: "percent", maximumFractionDigits: 1 });
+        return <li key={model}>
+          <div className="kp-between"><code>{model}</code><span>{count} 次 <small>{percent}</small></span></div>
+          <div className="kp-bar" aria-hidden="true"><div style={{ width: share * 100 + "%" }}/></div>
+        </li>;
+      })}
+    </ul>
+  </section>;
+}
+
 function Events({data}:{data:Snapshot}) {
   const [path,setPath] = useState("");
   const s = data.service;
@@ -289,6 +367,7 @@ function Events({data}:{data:Snapshot}) {
       {([["完成", usage.completed], ["失败", usage.failed], ["中断",usage.cancelled], ["进行中",usage.active]] as const).map(([name,value]) =>
         <div key={name}><small>{name}</small><strong>{value}</strong></div>)}
     </div>
+    <ModelChart usage={usage}/>
     <div className="kp-line"><span>查询命令<small>GET {url.slice(s.url.length)}</small></span>
       <CopyAction key={path} name="复制用量查询命令" value={'curl "'+url+'" -H "Authorization: Bearer $KICOOPER_API_KEY"'}/>
     </div>
@@ -326,7 +405,7 @@ export function ProxyPanel() {
       if(ticket!==seq.current)return;
       if(current.current?.revision!==next.revision){
         setModel(followCli);
-        if(current.current?.service && !next.service)setView("home");
+        if(current.current?.service && !next.service)setView(page => page === "logs" ? page : "home");
       }
       current.current=next;setData(next);
     } catch(cause) {
@@ -366,7 +445,10 @@ export function ProxyPanel() {
   const blocked=!!data&&!canStart&&!connected;
   const title=pending==="start"?"正在建立会话":pending==="stop"?"正在停止代理":data?labels[data.state]:"正在检查 Kiro CLI";
   const disabled=!!pending;
-  function nav(page:View){setView(page);setError("");}
+  function nav(page:View){
+    setView(page);setError("");
+    if(page==="activity")void execute("status");
+  }
   const rescan=<button className="kp-icon" aria-label="重新检测" title="重新检测" onClick={()=>void execute("scan")} disabled={disabled}>
     <RefreshCw size={16} className={pending==="scan"?"spin":""}/></button>;
 
@@ -378,7 +460,7 @@ export function ProxyPanel() {
         <h1>{titles[view]}</h1>
         <div className="kp-actions">
           {view==="home" && (connected ?
-            <button className="kp-link" onClick={()=>nav("activity")}><Activity size={16}/>用量查询</button> : rescan)}
+            <button className="kp-link" onClick={()=>nav("activity")}><ChartColumn size={16}/>用量查询</button> : rescan)}
           {view!=="settings"&&<button className="kp-icon" aria-label="偏好设置" title="偏好设置" onClick={()=>nav("settings")}><Settings2 size={18}/></button>}
           {!demo&&<button className="kp-icon" aria-label="收起窗口" onClick={()=>void invoke("hide_proxy")}><Minus size={17}/></button>}
         </div>
@@ -410,13 +492,16 @@ export function ProxyPanel() {
             <Row icon={<ExternalLink size={18}/>} label="快速接入 CC Switch" onClick={()=>nav("connect")}/>
             <Row icon={<Terminal size={18}/>} label="Responses" onClick={()=>nav("responses")}/>
             <Row icon={<Sun size={18}/>} label="Messages" onClick={()=>nav("messages")}/>
+          </>}
+          <Row icon={<ScrollText size={18}/>} label="运行日志" onClick={()=>nav("logs")}/>
+          {connected && (
             <div className="kp-shortcuts">
               <button onClick={()=>nav("test")}><TextCursorInput size={16}/>单轮对话</button>
               <button onClick={()=>nav("models")} title={model === followCli ? "跟随 CLI" : model}>
                 <Layers size={16}/>{modelIds.length ? modelIds.length+" 个模型" : "CLI 默认模型"}
               </button>
             </div>
-          </>}
+          )}
         </>}
         {view==="connect" && data && service && <SwitchImport key={data.revision} data={data} model={model} onModel={setModel}/>}
         {view==="models" && service && <ModelList ids={modelIds} current={service.model}
@@ -440,6 +525,7 @@ export function ProxyPanel() {
         {data&&(view==="responses"||view==="messages")&&<Connection data={data} messages={view==="messages"} model={model} onModel={setModel}
           checking={disabled} onCheck={()=>void execute("check")}/>}
         {data&&view==="activity"&&<Events data={data}/>}
+        {view==="logs"&&<RuntimeLogs/>}
         {data&&service&&view==="test"&&<Chat key={data.revision} data={data} model={model} onModel={setModel}/>}
       </div>
     </main>
