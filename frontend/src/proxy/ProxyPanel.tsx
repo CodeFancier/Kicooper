@@ -1,10 +1,32 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import {
-  ArrowLeft, ArrowUp, ChartColumn, Check, ChevronRight, CircleAlert, Copy, ExternalLink, Eye, EyeOff,
-  KeyRound, Layers, Link2, LoaderCircle, Minus, Pause, Play, Power, RefreshCw, ScrollText, Search, Settings2,
-  Sun, Terminal, TextCursorInput, UserRound, X,
-} from "lucide-react";
+import ArrowLeft from "lucide-react/icons/arrow-left";
+import ArrowUp from "lucide-react/icons/arrow-up";
+import ChartColumn from "lucide-react/icons/chart-column";
+import Check from "lucide-react/icons/check";
+import ChevronRight from "lucide-react/icons/chevron-right";
+import CircleAlert from "lucide-react/icons/circle-alert";
+import Copy from "lucide-react/icons/copy";
+import ExternalLink from "lucide-react/icons/external-link";
+import Eye from "lucide-react/icons/eye";
+import EyeOff from "lucide-react/icons/eye-off";
+import KeyRound from "lucide-react/icons/key-round";
+import Layers from "lucide-react/icons/layers";
+import Link2 from "lucide-react/icons/link-2";
+import LoaderCircle from "lucide-react/icons/loader-circle";
+import Minus from "lucide-react/icons/minus";
+import Pause from "lucide-react/icons/pause";
+import Play from "lucide-react/icons/play";
+import Power from "lucide-react/icons/power";
+import RefreshCw from "lucide-react/icons/refresh-cw";
+import ScrollText from "lucide-react/icons/scroll-text";
+import Search from "lucide-react/icons/search";
+import Settings2 from "lucide-react/icons/settings-2";
+import Sun from "lucide-react/icons/sun";
+import Terminal from "lucide-react/icons/terminal";
+import TextCursorInput from "lucide-react/icons/text-cursor-input";
+import UserRound from "lucide-react/icons/user-round";
+import X from "lucide-react/icons/x";
 import { command, copySecret, demo, readLogs, readSecret, sendText, type Command, type LogEntry, type Snapshot, type Usage } from "./runtime";
 import brand from "../assets/kicooper-logo-transparent.png";
 import "./proxy.css";
