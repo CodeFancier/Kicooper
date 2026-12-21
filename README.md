@@ -1,101 +1,110 @@
 <p align="center">
-  <img src="docs/kicooper-logo-transparent.png" width="100" alt="">
+  <img src="docs/kicooper-logo-transparent.png" width="100" alt="Kicooper logo">
 </p>
 <h1 align="center">Kicooper</h1>
-<p align="center">用已登录的 Kiro CLI，为本机应用提供 Responses 和 Messages 接口。</p>
+<p align="center">A lightweight desktop bridge from Kiro CLI to local AI applications.</p>
 <p align="center">
-  <a href="#windows-11">Windows 编译启动</a> ·
-  <a href="#macos">macOS 编译启动</a> ·
-  <a href="#开启本机代理">开启本机代理</a>
+  <a href="#features">Features</a> ·
+  <a href="#quick-start">Quick Start</a> ·
+  <a href="#local-api">Local API</a>
 </p>
 
-## 开始之前
+Kicooper runs in the system tray on Windows and the menu bar on macOS. It uses your existing Kiro CLI login to expose a local API in OpenAI Responses and Anthropic Messages formats.
 
-Kicooper 是一个常驻系统托盘或菜单栏的桌面应用。首次使用需要从源码编译，之后双击生成的应用即可。桌面应用内置本机代理，启动后可以关闭终端。
+```text
+Local application  →  Kicooper proxy  →  Kiro CLI (ACP V3)
+```
 
-两个平台都需要 [Git](https://git-scm.com/downloads)、[Node.js](https://nodejs.org/zh-cn/download)（推荐 24.x，含 npm）和 [Kiro CLI](https://kiro.dev/cli/)。请使用 **Kiro CLI 3.9.0 或更高版本**，Kicooper 启动会话时会用到 [ACP V3 的工作区信任选项](https://kiro.dev/docs/cli/v3/acp-migration/)。
+## Features
 
-用日常运行 Kicooper 的账户打开终端。Windows 请使用原生 PowerShell，macOS 请使用「终端」。先检查 Kiro CLI 的版本和登录状态。
+- **Local proxy** — start and stop the service from the desktop app; no terminal needs to remain open.
+- **Model management** — discover, search, select, and copy available model IDs, or follow the CLI default (`kiro-default`).
+- **Developer-friendly API** — JSON and SSE streaming responses, ready-to-copy request examples, and a built-in single-turn chat.
+- **Local access** — listens on loopback by default and uses a temporary API key.
+
+<p align="center">
+  <img src="docs/kiro-proxy.png" width="46%" alt="Kicooper proxy dashboard">
+  <img src="docs/kicooper-models.png" width="46%" alt="Model search and selection">
+</p>
+<p align="center"><sub>Screenshots use demo data. Available models depend on your Kiro CLI account.</sub></p>
+
+## Quick Start
+
+Build from source on **Windows 11** or **macOS**.
+
+### Prerequisites
+
+- [Git](https://git-scm.com/downloads)
+- [Node.js](https://nodejs.org/en/download) (24.x recommended, with npm)
+- [Rust](https://rustup.rs/) (stable)
+- [Kiro CLI](https://kiro.dev/cli/) 3.9.0 or later, for [ACP V3 workspace trust](https://kiro.dev/docs/cli/v3/acp-migration/)
+
+Verify your CLI installation and sign in if needed:
 
 ```sh
 kiro-cli --version
 kiro-cli whoami
+# If not signed in:
+kiro-cli login
 ```
 
-如果还没登录，运行 `kiro-cli login` 并按提示完成授权。已登录的用户无需重复登录。
+### Windows 11
 
-> 源码在 `work` 分支。已有该分支源码时，在包含 `Cargo.toml` 和 `frontend` 的仓库根目录打开终端，从对应命令块的第 3 行进入 `frontend` 即可。
+Install the native [Windows Kiro CLI](https://kiro.dev/docs/getting-started/installation/) (not WSL), then follow [Tauri's Windows prerequisites](https://v2.tauri.app/start/prerequisites/#windows): Microsoft C++ Build Tools with Desktop development with C++, Windows SDK, and WebView2. Use the Rust MSVC toolchain.
 
-## Windows 11
-
-Windows 版 Kicooper 会查找 `kiro-cli.exe`。如果你只在 WSL 中用过 Kiro，请先安装 [Windows 版 Kiro CLI](https://kiro.dev/docs/getting-started/installation/) 并在 PowerShell 中登录。
-
-1. 按 [Tauri 的 Windows 环境说明](https://v2.tauri.app/start/prerequisites/#windows) 安装 Microsoft C++ Build Tools，勾选「使用 C++ 的桌面开发」，保留 MSVC 和 Windows SDK。确认已安装 WebView2 Runtime。
-2. 通过 [rustup](https://rustup.rs/) 安装 Rust stable，选择 MSVC 工具链。
-3. 重新打开 PowerShell，逐行执行以下命令。编译成功后，最后一行会启动应用。
+Open PowerShell:
 
 ```powershell
 git clone --branch work --single-branch https://github.com/CodeFancier/Kicooper.git
-Set-Location .\Kicooper
-Set-Location .\frontend
+Set-Location .\Kicooper\frontend
 npm.cmd ci
 npm.cmd run tauri -- build --no-bundle
 Start-Process -FilePath .\src-tauri\target\release\kicooper-desktop.exe
 ```
 
-[`--no-bundle`](https://v2.tauri.app/reference/cli/#build) 跳过安装包制作，直接生成可运行的程序。下次双击仓库中的 `frontend\src-tauri\target\release\kicooper-desktop.exe`，在任务栏右侧的系统托盘中找到 Kicooper。
+### macOS
 
-## macOS
-
-1. 在「终端」运行 `xcode-select --install`，按提示安装 Xcode 命令行工具。已安装的用户可跳过。
-2. 通过 [rustup](https://rustup.rs/) 安装 Rust stable，重新打开终端。
-3. 执行以下命令，编译成功后会打开 Kicooper。
+Install Xcode command-line tools with `xcode-select --install`. Then open Terminal:
 
 ```sh
 git clone --branch work --single-branch https://github.com/CodeFancier/Kicooper.git
-cd Kicooper
-cd frontend
+cd Kicooper/frontend
 npm ci
 APPLE_SIGNING_IDENTITY=- npm run tauri -- build --bundles app
 open src-tauri/target/release/bundle/macos/Kicooper.app
 ```
 
-这里使用 [macOS 本地临时签名](https://v2.tauri.app/distribute/sign/macos/#ad-hoc-signing)，在自己的 Mac 上编译运行无需 Apple 开发者账号。下次双击仓库中的 `frontend/src-tauri/target/release/bundle/macos/Kicooper.app`，在屏幕顶部菜单栏找到 Kicooper。
+The macOS build uses [ad-hoc signing](https://v2.tauri.app/distribute/sign/macos/#ad-hoc-signing); no Apple Developer account is required for local use.
 
-## 开启本机代理
+If you already have the `work` checkout, run the build commands from its `frontend` directory. Launch the generated application directly on subsequent runs.
 
-1. 点击 Kicooper 图标。看到「Kiro CLI 已登录」后，核对账户并点击 **开启本机代理**。
-2. 等待首页显示 **本机代理已就绪**。默认地址为 `http://127.0.0.1:8337`，仅本机可访问。启动时会检查登录和模型列表，不会发送提问。
-3. 点击首页的模型数量（如「3 个模型」）打开模型列表，可以搜索、选择模型或复制模型 ID。选择结果会同步到单轮对话和接入示例。「跟随 CLI」使用默认模型，别名为 `kiro-default`。
-4. 想直接提问，打开「单轮对话」。想接入自己的程序，打开「Responses」或「Messages」，复制临时密钥和请求示例。实际提问可能消耗 Kiro 额度。
+## Usage
 
-<p align="center">
-  <img src="docs/kiro-proxy.png" width="46%" alt="Kicooper 首页，代理已就绪">
-  <img src="docs/kicooper-models.png" width="46%" alt="搜索和选择模型">
-</p>
-<p align="center"><sub>界面使用演示数据，可用模型由当前 Kiro CLI 账户决定。</sub></p>
+1. Open Kicooper from the tray or menu bar, verify your Kiro CLI account, and start the proxy.
+2. Wait for it to become ready. The default address is `http://127.0.0.1:8337`.
+3. Choose a model or use the CLI default. Open the Responses or Messages panel to copy the temporary API key and request examples.
 
-收起窗口后代理继续运行。要停止服务，关闭首页开关。**停止后临时密钥失效**，重启代理后请为接入的程序更新密钥。也可以在「偏好设置」中开启「打开应用时自动开启代理」。
+The proxy stays running when its window is closed. Stop it using the dashboard switch; the temporary API key expires when the proxy stops. You can enable automatic proxy startup or change the port in Preferences. Starting the proxy checks the login and model list without generating a response; inference requests may consume your Kiro quota.
 
-## 接入本机程序
+## Local API
 
-| 接口 | 用途 |
+All endpoints accept `Authorization: Bearer <temporary-key>`.
+
+| Endpoint | Purpose |
 | --- | --- |
-| `GET /v1/models` | 检查密钥并获取模型列表，不发起推理 |
-| `POST /v1/responses` | OpenAI Responses 格式的单轮文本请求 |
-| `POST /v1/messages` | Anthropic Messages 格式的单轮文本请求，需带 `anthropic-version: 2023-06-01` |
+| `GET /v1/models` | List available models without running inference. |
+| `POST /v1/responses` | OpenAI Responses-format text requests. |
+| `POST /v1/messages` | Anthropic Messages-format text requests; also requires `anthropic-version: 2023-06-01`. |
 
-三个接口都支持 `Authorization: Bearer <临时密钥>`。两个生成接口均支持 JSON 和 SSE 流式输出，每次请求都会创建独立会话。目前不支持多轮历史、系统提示词或客户端工具调用。请只把密钥交给可信的本机程序。
+Both generation endpoints support JSON and SSE. Currently, each request creates an independent, single-turn text session; multi-turn history, system prompts, and client-side tool calls are not supported. Share the API key only with trusted local applications.
 
-## 常见问题
+## Troubleshooting
 
-| 遇到的情况 | 处理方法 |
-| --- | --- |
-| 找不到 `frontend` 目录 | 运行 `git branch --show-current` 确认当前分支是 `work`，并检查终端是否位于仓库根目录。 |
-| Windows 编译时报找不到 `link.exe` | 在 Visual Studio Installer 中检查「使用 C++ 的桌面开发」和 Windows SDK，确认 Rust 使用 MSVC 工具链，再重新打开 PowerShell。 |
-| 只看到浏览器里的「模拟预览」 | `npm run dev` 仅启动网页预览。请按上文编译并打开 `.exe` 或 `.app`。 |
-| 应用提示「未找到 Kiro CLI」 | Windows 用 `Get-Command kiro-cli.exe`，macOS 用 `command -v kiro-cli` 检查安装位置。更新 PATH 后退出并重新打开 Kicooper。 |
-| 在终端登录后，应用仍显示旧账户 | 点击「重新检测」，核对新账户后再启动代理。 |
-| 本机端口不可用 | 在「偏好设置」里换一个未占用的端口，再启动代理并更新客户端地址。 |
+- **Kiro CLI not found:** check `Get-Command kiro-cli.exe` on Windows or `command -v kiro-cli` on macOS. Restart Kicooper after updating PATH.
+- **Windows build cannot find `link.exe`:** check C++ Build Tools, Windows SDK, and Rust MSVC, then reopen PowerShell.
+- **Web preview only:** `npm run dev` is for frontend preview; use the desktop build above. If `frontend` is missing, check that you are on the `work` branch.
+- **Account or port issues:** recheck the CLI account in Kicooper, or choose an available port in Preferences.
+
+## License
 
 [Apache License 2.0](LICENSE)
