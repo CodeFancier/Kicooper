@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
-  Activity, ArrowLeft, ArrowUp, Check, ChevronRight, CircleAlert, Copy, Eye, EyeOff,
+  Activity, ArrowLeft, ArrowUp, Check, ChevronRight, CircleAlert, Copy, ExternalLink, Eye, EyeOff,
   KeyRound, Layers, Link2, LoaderCircle, Minus, Power, RefreshCw, Search, Settings2,
   Sun, Terminal, TextCursorInput, UserRound, X,
 } from "lucide-react";
@@ -10,7 +10,7 @@ import brand from "../assets/kicooper-logo-transparent.png";
 import "./proxy.css";
 
 const titles = { home: "Kicooper", settings: "偏好设置", identity: "Kiro CLI 登录", models: "模型列表",
-  responses: "Responses", messages: "Messages", activity: "最近活动", test: "单轮对话" };
+  responses: "Responses", messages: "Messages", activity: "用量查询", connect: "快速接入 CC Switch", test: "单轮对话" };
 const followCli = "kiro-default";
 type View = keyof typeof titles;
 const labels = { running: "本机代理已就绪", ready: "本机代理未启动", missing: "未找到 Kiro CLI",
@@ -183,6 +183,52 @@ function ModelList({ ids, current, selected, select }: {
   </section>;
 }
 
+function SwitchImport({ data, model, onModel }: {
+  data: Snapshot; model: string; onModel: (model: string) => void;
+}) {
+  const [application, setApplication] = useState("claude");
+  const [status, setStatus] = useState<"idle" | "opening" | "sent">("idle");
+  const [error, setError] = useState("");
+  const service = data.service;
+  if (!service) return null;
+  const busy = status === "opening";
+  async function send() {
+    if (busy || demo) return;
+    setStatus("opening");
+    setError("");
+    try {
+      await invoke("import_cc_switch", { application, model, revision: data.revision });
+      setStatus("sent");
+    } catch (cause) {
+      setError(String(cause));
+      setStatus("idle");
+    }
+  }
+  return <>
+    <fieldset disabled={busy} className="kp-import" onChange={()=>{setStatus("idle");setError("");}}>
+      <legend>应用类型</legend>
+      <div className="kp-apps">
+        {([["claude","Claude Code","Messages"],["codex","Codex","Responses"]] as const).map(([id,name,api])=>
+          <label key={id}>
+            <input type="radio" name="application" aria-label={name} checked={application===id}
+              onChange={()=>setApplication(id)}/>
+            <span><strong>{name}</strong><small>{api}</small></span>
+          </label>)}
+      </div>
+      <ModelChoice data={data} value={model} change={onModel}/>
+      <div className="kp-line">接入地址<code>{service.url}{application==="codex" ? "/v1" : ""}</code></div>
+    </fieldset>
+    <small className="kp-import-note">将当前临时密钥和所选模型发送给本机 CC Switch。代理重启后需更新密钥。目前仅支持单轮文本请求。</small>
+    <button className="kp-button primary wide" disabled={busy || demo} onClick={send}>
+      {busy ? <LoaderCircle className="spin" size={16}/> : <ExternalLink size={16}/>}
+      {busy ? "正在打开" : "导入到 CC Switch"}
+    </button>
+    {demo && <p className="kp-empty">请在 Kicooper 桌面应用中导入</p>}
+    {status==="sent" && <p className="kp-empty" role="status">请在 CC Switch 中确认导入</p>}
+    {error && <p className="kp-warning" role="alert">{error}</p>}
+  </>;
+}
+
 function Chat({data,model,onModel}:{data: Snapshot; model:string;onModel:(model:string)=>void}) {
   const [text,setText]=useState("");
   const [reply,setReply]=useState("");
@@ -214,20 +260,36 @@ function Chat({data,model,onModel}:{data: Snapshot; model:string;onModel:(model:
 }
 
 function Events({data}:{data:Snapshot}) {
-  const s=data.service;
-  if(!s) return null;
-  const credits=s.recent.flatMap(row=>row.credits == null?[]:[row.credits]);
+  const [path,setPath] = useState("");
+  const s = data.service;
+  if (!s) return null;
+  const usage = path ? s.usage.endpoints[path] : s.usage.total;
+  const rows = s.recent.filter(row => !path || path === "/v1/" + row.protocol.toLowerCase());
+  const format = (value: number) => value.toLocaleString("zh-CN", {maximumSignificantDigits: 10});
+  const url = s.url + "/v1/usage" + path.replace("/v1/", "/");
   return <>
+    <label className="kp-line">本次启动以来
+      <select aria-label="查询接口" value={path} onChange={e=>setPath(e.target.value)}>
+        <option value="">全部接口</option>
+        {Object.keys(s.usage.endpoints).map(endpoint=><option key={endpoint}>{endpoint}</option>)}
+      </select>
+    </label>
+    <div className="kp-line">
+      <span>累计 {usage.requests} 次请求<small>其中 {usage.reported} 次上报额度</small></span>
+      <strong>{usage.credits == null ? (usage.requests ? "未上报" : "—") : format(usage.credits)+" credits"}</strong>
+    </div>
     <div className="kp-totals">
-      {([["完成", s.completed], ["失败", s.failed], ["中断",s.cancelled], ["进行中",s.active]] as const).map(([name,value]) =>
+      {([["完成", usage.completed], ["失败", usage.failed], ["中断",usage.cancelled], ["进行中",usage.active]] as const).map(([name,value]) =>
         <div key={name}><small>{name}</small><strong>{value}</strong></div>)}
     </div>
-    {credits.length > 0 && <div className="kp-line">已报告额度<strong>
-      {credits.reduce((a,b)=>a+b,0).toLocaleString("zh-CN",{maximumFractionDigits:6})}</strong></div>}
-    {s.recent.length===0 && <p className="kp-empty">暂无请求</p>}
-    {s.recent.map((row,i)=><div className="kp-line" key={row.at+"-"+i}>
+    <div className="kp-line"><span>查询命令<small>GET {url.slice(s.url.length)}</small></span>
+      <CopyAction key={path} name="复制用量查询命令" value={'curl "'+url+'" -H "Authorization: Bearer $KICOOPER_API_KEY"'}/>
+    </div>
+    <div className="kp-line">最近活动<small>仅保留全部接口最近 30 条明细</small></div>
+    {rows.length===0 && <p className="kp-empty">暂无请求明细</p>}
+    {rows.map((row,i)=><div className="kp-line" key={row.at+"-"+i}>
       <span className="kp-info"><strong>{row.protocol} · {row.model}</strong>
-        <small>{new Date(row.at).toLocaleTimeString("zh-CN",{hour12:false})} · {row.duration_ms} ms</small></span>
+        <small>{new Date(row.at).toLocaleTimeString("zh-CN",{hour12:false})} · {row.duration_ms} ms · {row.credits == null ? "未上报" : format(row.credits)+" credits"}</small></span>
       <span className={row.outcome==="failed"?"kp-failed":""}>{reasons[row.reason??""]??outcomes[row.outcome]}</span>
     </div>)}
   </>;
@@ -309,7 +371,7 @@ export function ProxyPanel() {
         <h1>{titles[view]}</h1>
         <div className="kp-actions">
           {view==="home" && (connected ?
-            <button className="kp-icon" aria-label="最近活动" title="最近活动" onClick={()=>nav("activity")}><Activity size={18}/></button> : rescan)}
+            <button className="kp-link" onClick={()=>nav("activity")}><Activity size={16}/>用量查询</button> : rescan)}
           {view!=="settings"&&<button className="kp-icon" aria-label="偏好设置" title="偏好设置" onClick={()=>nav("settings")}><Settings2 size={18}/></button>}
           {!demo&&<button className="kp-icon" aria-label="收起窗口" onClick={()=>void invoke("hide_proxy")}><Minus size={17}/></button>}
         </div>
@@ -338,6 +400,7 @@ export function ProxyPanel() {
             <Power size={16}/>确认账户并启动</button>}
           {canStart && !valid && <p className="kp-failed">请先在偏好设置中填写有效端口。</p>}
           {connected && <>
+            <Row icon={<ExternalLink size={18}/>} label="快速接入 CC Switch" onClick={()=>nav("connect")}/>
             <Row icon={<Terminal size={18}/>} label="Responses" onClick={()=>nav("responses")}/>
             <Row icon={<Sun size={18}/>} label="Messages" onClick={()=>nav("messages")}/>
             <div className="kp-shortcuts">
@@ -348,6 +411,7 @@ export function ProxyPanel() {
             </div>
           </>}
         </>}
+        {view==="connect" && data && service && <SwitchImport key={data.revision} data={data} model={model} onModel={setModel}/>}
         {view==="models" && service && <ModelList ids={modelIds} current={service.model}
           selected={model} select={setModel}/>}
         {view==="identity"&&<>

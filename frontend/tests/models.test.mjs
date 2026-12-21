@@ -212,3 +212,55 @@ test("desktop secret reads are on demand and a late reply stays hidden after blu
   assert.deepEqual(await page.evaluate(() => window.reads), ["current", "current"]);
   assert.equal(await page.evaluate(() => navigator.clipboard.readText()), "kp_test_1234");
 });
+
+test("usage filters session totals, recent activity and the API command", async t => {
+  const page = await preview(t);
+  await page.getByRole("button", { name: "用量查询" }).click();
+  await page.getByText("0.75 credits", { exact: true }).waitFor();
+  const filter = page.getByRole("combobox", { name: "查询接口" });
+  for (const [name, credits] of [["messages", "0.25"], ["responses", "0.5"]]) {
+    await filter.selectOption("/v1/" + name);
+    await page.getByText(credits + " credits", { exact: true }).waitFor();
+    assert.equal(await page.getByText(/ · auto$/).count(), 1);
+    await page.getByRole("button", { name: "复制用量查询命令" }).click();
+    assert.ok((await page.evaluate(() => navigator.clipboard.readText())).includes("/v1/usage/" + name));
+  }
+});
+
+test("CC Switch imports only the selected application and model on explicit click", async t => {
+  const page = await browser.newPage({ viewport: { width: 440, height: 600 }, reducedMotion: "reduce" });
+  t.after(() => page.close());
+  page.setDefaultTimeout(6000);
+  await page.addInitScript(() => {
+    window.isTauri = true;
+    window.imports = [];
+    window.__TAURI_INTERNALS__ = {
+      async invoke(command, args) {
+        if (command === "proxy_action") return {
+          state: "running", revision: "current",
+          service: { url: "http://127.0.0.1:9100", key_suffix: "1234", models: ["kiro-default", "fast"] },
+        };
+        if (command !== "import_cc_switch") throw new Error(command);
+        window.imports.push(args);
+        if (window.imports.length === 1) throw "无法打开 CC Switch";
+      },
+    };
+  });
+  await page.goto(origin);
+  await page.getByRole("button", { name: "快速接入 CC Switch" }).click();
+  assert.ok(await page.getByRole("radio", { name: "Claude Code" }).isChecked());
+  await page.getByText("http://127.0.0.1:9100", { exact: true }).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.imports), []);
+  const send = page.getByRole("button", { name: "导入到 CC Switch" });
+  await send.click();
+  await page.getByRole("alert").waitFor();
+  await page.getByRole("radio", { name: "Codex" }).check();
+  await page.getByText("http://127.0.0.1:9100/v1", { exact: true }).waitFor();
+  await page.getByRole("combobox").selectOption("fast");
+  await send.click();
+  await page.getByText("请在 CC Switch 中确认导入").waitFor();
+  assert.deepEqual(await page.evaluate(() => window.imports), [
+    { application: "claude", model: "kiro-default", revision: "current" },
+    { application: "codex", model: "fast", revision: "current" },
+  ]);
+});

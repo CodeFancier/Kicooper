@@ -38,6 +38,8 @@ const MESSAGES_PATH: &str = "/v1/messages";
 const RESPONSES_PATH: &str = "/v1/responses";
 const MODELS_PATH: &str = "/v1/models";
 const ANTHROPIC_VERSION: &str = "2023-06-01";
+// CC Switch fetches custom icons over public HTTPS and limits them to 256 KiB.
+const CC_SWITCH_ICON_URL: &str = "https://raw.githubusercontent.com/CodeFancier/Kicooper/main/frontend/src/assets/kicooper-logo-transparent.png";
 
 /// Resolves to the CLI-selected model when a new session starts.
 pub const DEFAULT_MODEL: &str = "kiro-default";
@@ -56,10 +58,61 @@ struct Server {
 
 #[derive(Default)]
 struct Stats {
+    messages: Usage,
+    responses: Usage,
+    recent: VecDeque<Value>,
+}
+
+#[derive(Default)]
+struct Usage {
+    active: u64,
     completed: u64,
     failed: u64,
     cancelled: u64,
-    recent: VecDeque<Value>,
+    reported: u64,
+    credits: f64,
+}
+
+impl Usage {
+    fn snapshot(&self) -> Value {
+        json!({
+            "requests": self.completed + self.failed + self.cancelled + self.active,
+            "active": self.active, "completed": self.completed, "failed": self.failed,
+            "cancelled": self.cancelled, "reported": self.reported,
+            "credits": (self.reported > 0).then_some(self.credits)
+        })
+    }
+}
+
+impl Stats {
+    fn endpoint(&mut self, protocol: Protocol) -> &mut Usage {
+        match protocol {
+            Protocol::Messages => &mut self.messages,
+            Protocol::Responses => &mut self.responses,
+        }
+    }
+
+    fn total(&self) -> Usage {
+        let (a, b) = (&self.messages, &self.responses);
+        Usage {
+            active: a.active + b.active,
+            completed: a.completed + b.completed,
+            failed: a.failed + b.failed,
+            cancelled: a.cancelled + b.cancelled,
+            reported: a.reported + b.reported,
+            credits: a.credits + b.credits,
+        }
+    }
+
+    fn usage(&self) -> Value {
+        json!({
+            "total": self.total().snapshot(),
+            "endpoints": {
+                (MESSAGES_PATH): self.messages.snapshot(),
+                (RESPONSES_PATH): self.responses.snapshot()
+            }
+        })
+    }
 }
 
 pub struct Proxy {
@@ -117,6 +170,8 @@ impl Proxy {
         drop(session);
         let routes = Router::new()
             .route(MODELS_PATH, get(list))
+            .route("/v1/usage", get(usage))
+            .route("/v1/usage/{endpoint}", get(endpoint_usage))
             .route(MESSAGES_PATH, post(messages))
             .route(RESPONSES_PATH, post(responses))
             .layer(DefaultBodyLimit::max(1024 * 1024))
@@ -151,15 +206,49 @@ impl Proxy {
         &self.server.key
     }
 
+    /// Contains the temporary key. Only hand this URL to the OS on explicit import.
+    pub fn cc_switch_url(&self, app: &str, model: &str) -> Checked<reqwest::Url> {
+        if !self.running() || !self.server.models.iter().any(|id| id == model) {
+            return Err("代理或模型已变化，请重新选择");
+        }
+        let (suffix, format) = match app {
+            "claude" => ("", "anthropic"),
+            "codex" => ("/v1", "openai_responses"),
+            _ => return Err("不支持的应用类型"),
+        };
+        let mut url = reqwest::Url::parse("ccswitch://v1/import").unwrap();
+        let endpoint = format!("http://{}{suffix}", self.addr);
+        let mut params = url.query_pairs_mut();
+        params.extend_pairs([
+            ("resource", "provider"),
+            ("app", app),
+            ("name", "Kicooper"),
+            ("iconUrl", CC_SWITCH_ICON_URL),
+            ("endpoint", endpoint.as_str()),
+            ("apiFormat", format),
+            ("apiKey", self.local_key()),
+            ("model", model),
+        ]);
+        if app == "claude" {
+            for alias in ["haikuModel", "sonnetModel", "opusModel", "fableModel"] {
+                params.append_pair(alias, model);
+            }
+        }
+        drop(params);
+        Ok(url)
+    }
+
     pub fn snapshot(&self) -> Value {
         let s = &self.server;
         let stats = s.stats.lock().unwrap();
+        let total = stats.total();
         json!({
             "url":format!("http://{}", self.addr), "model":s.default_model,
             // Only the suffix is sent with periodic status updates.
             "key_suffix": &s.key[s.key.len() - 4..],
-            "models":s.models, "sandbox":s.sandbox, "active":2-s.permits.available_permits(),
-            "completed":stats.completed,"failed":stats.failed,"cancelled":stats.cancelled,
+            "models":s.models, "sandbox":s.sandbox, "active":total.active,
+            "completed":total.completed,"failed":total.failed,"cancelled":total.cancelled,
+            "usage":stats.usage(),
             "recent":stats.recent
         })
     }
@@ -213,6 +302,29 @@ async fn authenticate(State(s): State<Shared>, req: Request, next: Next) -> Resp
         _=stop.changed()=>error_response(protocol,StatusCode::SERVICE_UNAVAILABLE,"proxy stopped"),
         response=next.run(req)=>response
     }
+}
+
+async fn usage(State(s): State<Shared>) -> Json<Value> {
+    Json(s.stats.lock().unwrap().usage())
+}
+
+async fn endpoint_usage(
+    State(s): State<Shared>,
+    axum::extract::Path(endpoint): axum::extract::Path<String>,
+) -> Response {
+    let stats = s.stats.lock().unwrap();
+    let counts = match endpoint.as_str() {
+        "messages" => &stats.messages,
+        "responses" => &stats.responses,
+        _ => {
+            return error_response(
+                Protocol::Responses,
+                StatusCode::NOT_FOUND,
+                "unknown usage endpoint",
+            );
+        }
+    };
+    Json(counts.snapshot()).into_response()
 }
 
 async fn list(State(s): State<Shared>) -> Json<Value> {
@@ -282,17 +394,23 @@ struct RequestLog {
 impl Drop for RequestLog {
     fn drop(&mut self) {
         let mut stats = self.server.stats.lock().unwrap();
+        let counts = stats.endpoint(self.output.protocol);
+        counts.active -= 1;
+        if let Some(credits) = self.output.credits {
+            counts.reported += 1;
+            counts.credits += credits;
+        }
         let (outcome, error) = match self.outcome {
             Outcome::Cancelled => {
-                stats.cancelled += 1;
+                counts.cancelled += 1;
                 ("cancelled", None)
             }
             Outcome::Completed => {
-                stats.completed += 1;
+                counts.completed += 1;
                 ("completed", None)
             }
             Outcome::Failed(reason) => {
-                stats.failed += 1;
+                counts.failed += 1;
                 ("failed", Some(reason))
             }
         };
@@ -340,6 +458,7 @@ async fn generate(s: Shared, p: Protocol, req: Request) -> Response {
         Ok(v) => v,
         Err(e) => return error_response(p, StatusCode::BAD_REQUEST, &e),
     };
+    s.stats.lock().unwrap().endpoint(p).active += 1;
     let mut turn = RequestLog {
         output: Output::new(p, model.to_owned()),
         server: s.clone(),

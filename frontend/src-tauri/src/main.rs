@@ -12,6 +12,7 @@ fn main() {
             tray::quit_proxy,
             proxy::proxy_action,
             proxy::proxy_secret,
+            proxy::import_cc_switch,
             proxy::proxy_text
         ])
         .build(tauri::generate_context!())
