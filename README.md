@@ -92,6 +92,8 @@ The proxy stays running when its window is closed. Stopping it with the dashboar
 
 Install [CC Switch](https://github.com/farion1231/cc-switch) on the same computer. Start the proxy in the Kicooper desktop app and choose **快速接入 CC Switch**. Select **Claude Code** or **Codex**, choose a model, then click **导入到 CC Switch**. Review the local address and confirm the import in CC Switch.
 
+CC Switch 4.0.10 or later downloads the Kicooper logo from GitHub during import and saves it as the provider icon. If the download fails, CC Switch displays the initial **K**.
+
 The desktop app passes the temporary key and model through the registered `ccswitch://` handler. Claude Code uses the proxy root for Messages and maps its model aliases to the selected model. Codex uses the `/v1` base for Responses. Update the provider key after restarting the proxy. Importing a provider does not enable multi-turn chat, system prompts or coding tools. Clients that require those features can still fail.
 
 ## Local API

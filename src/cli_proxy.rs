@@ -38,6 +38,8 @@ const MESSAGES_PATH: &str = "/v1/messages";
 const RESPONSES_PATH: &str = "/v1/responses";
 const MODELS_PATH: &str = "/v1/models";
 const ANTHROPIC_VERSION: &str = "2023-06-01";
+// CC Switch fetches custom icons over public HTTPS and limits them to 256 KiB.
+const CC_SWITCH_ICON_URL: &str = "https://raw.githubusercontent.com/CodeFancier/Kicooper/main/frontend/src/assets/kicooper-logo-transparent.png";
 
 /// Resolves to the CLI-selected model when a new session starts.
 pub const DEFAULT_MODEL: &str = "kiro-default";
@@ -221,6 +223,7 @@ impl Proxy {
             ("resource", "provider"),
             ("app", app),
             ("name", "Kicooper"),
+            ("iconUrl", CC_SWITCH_ICON_URL),
             ("endpoint", endpoint.as_str()),
             ("apiFormat", format),
             ("apiKey", self.local_key()),

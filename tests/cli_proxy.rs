@@ -507,6 +507,10 @@ async fn cc_switch_import_uses_the_live_proxy_and_application_base_url() {
             .collect::<std::collections::HashMap<_, _>>();
         assert_eq!(params["resource"], "provider");
         assert_eq!(params["name"], "Kicooper");
+        assert_eq!(
+            params["iconUrl"],
+            "https://raw.githubusercontent.com/CodeFancier/Kicooper/main/frontend/src/assets/kicooper-logo-transparent.png"
+        );
         assert_eq!(params["app"], app);
         assert_eq!(params["endpoint"], format!("http://{}{suffix}", proxy.addr));
         assert_eq!(params["apiFormat"], format);
