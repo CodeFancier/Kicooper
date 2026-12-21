@@ -201,6 +201,29 @@ pub(crate) async fn proxy_secret(
         .ok_or_else(|| "当前接入密钥已失效".into())
 }
 
+#[tauri::command]
+pub(crate) async fn import_cc_switch(
+    state: State<'_, DesktopProxy>,
+    revision: String,
+    application: String,
+    model: String,
+) -> Result<(), String> {
+    let url = {
+        let controller = state.0.lock().await;
+        controller
+            .active
+            .as_ref()
+            .filter(|_| controller.revision == revision)
+            .ok_or("代理已变化，请重新确认账户")?
+            .cc_switch_url(&application, &model)?
+    };
+    // Launcher errors may contain the URL and key. Keep them out of the UI.
+    match tokio::task::spawn_blocking(move || open::that_detached(url.as_str())).await {
+        Ok(Ok(())) => Ok(()),
+        _ => Err("无法打开 CC Switch，请确认已安装并注册 ccswitch 协议".into()),
+    }
+}
+
 /// Only invoked by an explicit Send gesture. Do not hold the controller lock
 /// while waiting: the user must be able to stop the agent in flight.
 #[tauri::command]

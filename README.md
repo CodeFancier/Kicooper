@@ -88,17 +88,45 @@ Keep `frontend/dist` and `frontend/src-tauri/target` between builds. The fronten
 
 The proxy stays running when its window is closed. Stopping it with the dashboard switch invalidates the key. Each start generates a new key, so update your client after restarting. You can enable automatic startup or change the port in Preferences. Startup checks the login and model list without generating a response. Inference requests may consume your Kiro quota.
 
+### Import into CC Switch
+
+Install [CC Switch](https://github.com/farion1231/cc-switch) on the same computer. Start the proxy in the Kicooper desktop app and choose **快速接入 CC Switch**. Select **Claude Code** or **Codex**, choose a model, then click **导入到 CC Switch**. Review the local address and confirm the import in CC Switch.
+
+The desktop app passes the temporary key and model through the registered `ccswitch://` handler. Claude Code uses the proxy root for Messages and maps its model aliases to the selected model. Codex uses the `/v1` base for Responses. Update the provider key after restarting the proxy. Importing a provider does not enable multi-turn chat, system prompts or coding tools. Clients that require those features can still fail.
+
 ## Local API
 
 All endpoints require either `Authorization: Bearer <temporary-key>` or `x-api-key: <temporary-key>`.
 
 | Endpoint | Purpose |
 | --- | --- |
+| `GET /v1/usage` | Read combined usage and a breakdown by generation endpoint. |
+| `GET /v1/usage/responses` | Read usage for Responses only. |
+| `GET /v1/usage/messages` | Read usage for Messages only. |
 | `GET /v1/models` | List available models without running inference. |
 | `POST /v1/responses` | OpenAI Responses-format text requests. |
 | `POST /v1/messages` | Anthropic Messages-format text requests; also requires `anthropic-version: 2023-06-01`. |
 
 Both generation endpoints support JSON and SSE. Currently, each request creates an independent, single-turn text session; multi-turn history, system prompts, and client-side tool calls are not supported. Share the API key only with trusted local applications.
+
+### Query usage
+
+Open **用量查询** on the running dashboard and choose all endpoints, Responses, or Messages. The copy button provides the matching curl command.
+
+```sh
+curl http://127.0.0.1:8337/v1/usage -H "Authorization: Bearer $KICOOPER_API_KEY"
+curl http://127.0.0.1:8337/v1/usage/messages -H "x-api-key: $KICOOPER_API_KEY"
+```
+
+The combined response contains `total` and `endpoints` keyed by `/v1/messages` and `/v1/responses`. Each single-endpoint route returns one counter object like this one.
+
+```json
+{"requests":4,"active":1,"completed":2,"failed":1,"cancelled":0,"reported":2,"credits":0.75}
+```
+
+Counters start at proxy startup and reset on restart. They include JSON and streaming generation requests after initial validation. Authentication failures, rate-limit rejections, model listings and usage queries are excluded. Only the latest 30 activity details are retained across both endpoints. This limit does not affect totals.
+
+`reported` counts requests with credit data from Kiro CLI. `credits` sums those reports and is `null` when none are available. This local view cannot determine the remaining account quota or exact token counts.
 
 ## Troubleshooting
 

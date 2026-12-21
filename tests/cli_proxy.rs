@@ -204,6 +204,11 @@ async fn authenticates_and_serves_json_and_sse_through_fresh_cli_sessions() {
     let key = fixture.proxy.local_key();
     assert_eq!(stats["key_suffix"], &key[key.len() - 4..]);
     assert_eq!(stats["completed"], 4);
+    assert_eq!(stats["usage"]["total"]["credits"], 1.0);
+    for path in ["/v1/messages", "/v1/responses"] {
+        assert_eq!(stats["usage"]["endpoints"][path]["reported"], 2);
+        assert_eq!(stats["usage"]["endpoints"][path]["credits"], 0.5);
+    }
     assert_eq!(stats["active"], 0);
     assert_eq!(stats["recent"][0]["credits"], 0.25);
     assert!(stats["recent"][0].get("input_tokens").is_none());
@@ -354,6 +359,8 @@ async fn partial_cli_text_never_becomes_a_successful_response() {
     }
     let stats = fixture.proxy.snapshot();
     assert_eq!(stats["failed"], 4);
+    assert_eq!(stats["usage"]["total"]["reported"], 0);
+    assert_eq!(stats["usage"]["total"].get("credits"), Some(&Value::Null));
     assert_eq!(stats["completed"], 0);
     assert_eq!(stats["recent"][0]["reason"], "interrupted");
     fixture.stop().await;
@@ -423,7 +430,94 @@ async fn stopping_interrupts_a_live_stream_without_reporting_success() {
         stream.extend_from_slice(&response.chunk().await.unwrap().unwrap());
     }
     assert_eq!(fixture.proxy.snapshot()["active"], 1);
+    assert_eq!(
+        fixture.proxy.snapshot()["usage"]["endpoints"]["/v1/responses"]["active"],
+        1
+    );
     fixture.stop().await;
     stream.extend_from_slice(&response.bytes().await.unwrap());
     assert!(!String::from_utf8_lossy(&stream).contains("response.completed"));
+}
+
+#[tokio::test]
+async fn usage_is_authenticated_and_outlives_recent_activity() {
+    let fixture = Fixture::start().await;
+    let get = |path: &str| fixture.client.get(fixture.url(path));
+    let query = |path: &str| get(path).header("x-api-key", fixture.proxy.local_key());
+    for path in ["usage", "usage/messages", "usage/responses"] {
+        assert_eq!(get(path).send().await.unwrap().status(), 401);
+    }
+    assert_eq!(query("usage/unknown").send().await.unwrap().status(), 404);
+    for _ in 0..31 {
+        fixture
+            .post("messages")
+            .json(&turn("messages", false))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+    }
+    let snapshot = fixture.proxy.snapshot();
+    assert_eq!(snapshot["recent"].as_array().unwrap().len(), 30);
+    let usage: Value = get("usage")
+        .bearer_auth(fixture.proxy.local_key())
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(usage, snapshot["usage"]);
+    assert_eq!(
+        usage["total"],
+        json!({"requests":31,"completed":31,"failed":0,"cancelled":0,"active":0,"reported":31,"credits":7.75})
+    );
+    assert_eq!(usage["endpoints"]["/v1/responses"]["requests"], 0);
+    for name in ["messages", "responses"] {
+        let counts: Value = query(&format!("usage/{name}"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(counts, usage["endpoints"][format!("/v1/{name}")]);
+    }
+    assert_eq!(fixture.calls("sessions").lines().count(), 32);
+    fixture.stop().await;
+}
+
+#[tokio::test]
+async fn cc_switch_import_uses_the_live_proxy_and_application_base_url() {
+    let fixture = Fixture::start().await;
+    let proxy = &fixture.proxy;
+    assert!(proxy.cc_switch_url("other", "fast").is_err());
+    assert!(proxy.cc_switch_url("codex", "unknown").is_err());
+    for (app, suffix, format, model) in [
+        ("claude", "", "anthropic", "fast"),
+        ("codex", "/v1", "openai_responses", "kiro-default"),
+    ] {
+        let url = proxy.cc_switch_url(app, model).unwrap();
+        assert_eq!(url.scheme(), "ccswitch");
+        assert_eq!(url.host_str(), Some("v1"));
+        assert_eq!(url.path(), "/import");
+        let params = url
+            .query_pairs()
+            .collect::<std::collections::HashMap<_, _>>();
+        assert_eq!(params["resource"], "provider");
+        assert_eq!(params["name"], "Kicooper");
+        assert_eq!(params["app"], app);
+        assert_eq!(params["endpoint"], format!("http://{}{suffix}", proxy.addr));
+        assert_eq!(params["apiFormat"], format);
+        assert_eq!(params["model"], model);
+        assert!(params["apiKey"] == proxy.local_key());
+        for alias in ["haikuModel", "sonnetModel", "opusModel", "fableModel"] {
+            assert_eq!(
+                params.get(alias).map(|v| v.as_ref()),
+                (app == "claude").then_some(model)
+            );
+        }
+    }
+    fixture.stop().await;
 }
