@@ -2,13 +2,14 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 
 export const demo = !isTauri();
 export type Activity = {
-  outcome: "completed" | "failed" | "cancelled"; reason?: string;
+  outcome: "completed" | "failed" | "cancelled"; reason?: string | null;
   protocol: "Responses" | "Messages"; model: string; duration_ms: number; at: number;
-  credits?: number | null;
+  stream: boolean; credits?: number | null;
 };
-type Usage = {
+export type LogEntry = { level: "info" | "warn" | "error" } & (Activity | { at: number; message: string });
+export type Usage = {
   requests: number; active: number; completed: number; failed: number; cancelled: number;
-  credits: number | null; reported: number;
+  credits: number | null; reported: number; model_requests: Record<string, number>;
 };
 type Running = {
   usage: { total: Usage; endpoints: Record<string, Usage> };
@@ -25,21 +26,56 @@ const models = ["kiro-default", "auto", "claude-sonnet-4.5", "claude-haiku-4.5"]
 const params = new URLSearchParams(location.search);
 const account = { email: "dev@example.com", provider: "Google" };
 let demoKey: string | null = null;
+const demoLogs: LogEntry[] = [];
+
+function appendLog(entry: LogEntry) {
+  demoLogs.unshift(entry);
+  if (demoLogs.length > 200) demoLogs.pop();
+}
+
+function record(service: Running, row: Activity) {
+  const usage = service.usage;
+  const endpoint = "/v1/" + row.protocol.toLowerCase();
+  for (const counts of [usage.total, usage.endpoints[endpoint]]) {
+    counts.requests++;
+    counts[row.outcome]++;
+    counts.model_requests[row.model] = (counts.model_requests[row.model] ?? 0) + 1;
+    if (row.credits != null) {
+      counts.reported++;
+      counts.credits = (counts.credits ?? 0) + row.credits;
+    }
+  }
+  service[row.outcome]++;
+  service.recent.unshift(row);
+  if (service.recent.length > 30) service.recent.pop();
+  appendLog({ ...row, level: row.outcome === "completed" ? "info" : row.outcome === "failed" ? "error" : "warn" });
+}
+
 function sample(port: number, populated = true): Running {
-  function counts(requests: number, credits: number): Usage {
-    const count = populated ? requests : 0;
-    return { requests: count, completed: count, failed: 0, active: 0, cancelled: 0,
-      reported: count, credits: populated ? credits : null };
+  function counts(): Usage {
+    return { requests: 0, completed: 0, failed: 0, active: 0, cancelled: 0,
+      reported: 0, credits: null, model_requests: {} };
   }
   demoKey = "kp_" + crypto.randomUUID().replaceAll("-", "");
-  return { url: "http://127.0.0.1:" + port, key_suffix: demoKey.slice(-4), model: "auto", models, sandbox: true,
-    usage: { total: counts(2, 0.75), endpoints: {
-      "/v1/responses": counts(1, 0.5), "/v1/messages": counts(1, 0.25),
-    } },
-    completed: populated ? 2 : 0, failed: 0, cancelled: 0, active: 0, recent: !populated ? [] : [
-      { outcome: "completed", model: "auto", protocol: "Responses", credits: 0.5, duration_ms: 1755, at: Date.now()-23000 },
-      { outcome: "completed", model: "auto", protocol: "Messages", credits: 0.25, duration_ms: 2145, at: Date.now()-94000 },
-    ] };
+  const onlyDefault = params.get("cli") === "default";
+  const service: Running = { url: "http://127.0.0.1:" + port, key_suffix: demoKey.slice(-4),
+    model: onlyDefault ? null : "auto", models: onlyDefault ? ["kiro-default"] : models, sandbox: true,
+    usage: { total: counts(), endpoints: { "/v1/responses": counts(), "/v1/messages": counts() } },
+    completed: 0, failed: 0, cancelled: 0, active: 0, recent: [] };
+  const now = Date.now();
+  appendLog({ at: now - (populated ? 360000 : 0), level: "info", message: "代理已启动 · 127.0.0.1:" + port });
+  if (populated) {
+    const rows: Activity[] = [
+      { outcome: "failed", reason: "interrupted", model: models[2], protocol: "Responses", stream: true, duration_ms: 811, at: now-280000 },
+      { outcome: "completed", model: models[3], protocol: "Messages", stream: false, duration_ms: 924, at: now-210000 },
+      { outcome: "completed", model: models[2], protocol: "Messages", stream: true, duration_ms: 1830, at: now-145000 },
+      { outcome: "completed", model: models[2], protocol: "Responses", stream: true, duration_ms: 1214, at: now-106000 },
+      { outcome: "completed", model: "auto", protocol: "Messages", stream: true, credits: 0.25, duration_ms: 2145, at: now-94000 },
+      { outcome: "completed", model: "auto", protocol: "Responses", stream: false, credits: 0.5, duration_ms: 1755, at: now-23000 },
+    ];
+    for (const row of rows) record(service, onlyDefault ? { ...row, model: "kiro-default" } : row);
+  }
+  return service;
 }
 function initial(): Snapshot {
   const mode = params.get("cli");
@@ -47,14 +83,13 @@ function initial(): Snapshot {
   if (!demo) return base;
   if (mode === "ready" || mode === "changed") return { ...base, state: mode };
   if (mode === "signed_out" || mode === "missing") return { ...base, state: mode, identity: null };
-  const service = sample(8337);
-  if (mode === "default") {
-    service.model = null;
-    service.models = ["kiro-default"];
-  }
-  return { ...base, state: "running", service, checked_ms: 2 };
+  return { ...base, state: "running", service: sample(8337), checked_ms: 2 };
 }
 let simulated = initial();
+
+export async function readLogs(): Promise<LogEntry[]> {
+  return demo ? structuredClone(demoLogs) : invoke("proxy_logs");
+}
 
 export async function command(action: Command, port?: number, revision?: string): Promise<Snapshot> {
   if (!demo) return invoke("proxy_action", { action, port, revision });
@@ -67,9 +102,11 @@ export async function command(action: Command, port?: number, revision?: string)
       state: "running", checked_ms: 2, revision: crypto.randomUUID() };
   } else if (action === "stop") {
     demoKey = null;
+    appendLog({ at: Date.now(), level: "info", message: "代理已停止" });
     simulated = { ...simulated, service: null, state: "ready", checked_ms: null, revision: crypto.randomUUID() };
   } else if (action === "check") {
     await new Promise(resolve => setTimeout(resolve, 300));
+    appendLog({ at: Date.now(), level: "info", message: "本机代理鉴权通过，模型列表可用" });
   }
   return structuredClone(simulated);
 }
@@ -78,14 +115,8 @@ export async function sendText(text: string, model: string, revision: string): P
   if (!demo) return invoke("proxy_text", { revision, model, text });
   await new Promise(resolve => setTimeout(resolve, 640));
   if (simulated.service && simulated.revision === revision) {
-    simulated.service.completed++;
-    const usage = simulated.service.usage;
-    for (const counts of [usage.total, usage.endpoints["/v1/responses"]]) {
-      counts.requests++;
-      counts.completed++;
-    }
-    simulated.service.recent.unshift({ outcome: "completed", model, protocol: "Responses", duration_ms: 640, at: Date.now() });
-    simulated.service.recent.length = Math.min(30, simulated.service.recent.length);
+    const resolved = model === "kiro-default" ? simulated.service.model ?? model : model;
+    record(simulated.service, { outcome: "completed", model: resolved, protocol: "Responses", stream: false, duration_ms: 640, at: Date.now() });
   }
   return "这是模拟回复。浏览器预览没有向 Kiro 发送内容。";
 }

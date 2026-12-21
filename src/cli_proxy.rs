@@ -8,6 +8,7 @@ use crate::{
     cli_identity::{self, Identity},
     output::Output,
     request::{Protocol, prompt, validate},
+    runtime_log::{RuntimeLog, now_ms},
 };
 use axum::{
     Json, Router,
@@ -22,7 +23,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use futures_util::StreamExt;
 use serde_json::{Value, json};
 use std::{
-    collections::VecDeque,
+    collections::{BTreeMap, VecDeque},
     convert::Infallible,
     net::{Ipv4Addr, SocketAddr},
     path::{Path, PathBuf},
@@ -58,6 +59,7 @@ struct Server {
     stop: watch::Sender<bool>,
     permits: Arc<Semaphore>,
     stats: Mutex<Stats>,
+    log: RuntimeLog,
 }
 
 #[derive(Default)]
@@ -69,6 +71,7 @@ struct Stats {
 
 #[derive(Default)]
 struct Usage {
+    model_requests: BTreeMap<String, u64>,
     active: u64,
     completed: u64,
     failed: u64,
@@ -78,9 +81,26 @@ struct Usage {
 }
 
 impl Usage {
+    fn begin(&mut self, model: &str) {
+        self.active += 1;
+        *self.model_requests.entry(model.to_owned()).or_default() += 1;
+    }
+
+    // A fresh ACP session can have a different default than at startup. Move
+    // this one in-flight request once the CLI identifies the selected model.
+    fn resolve_default(&mut self, model: &str) {
+        let pending = self.model_requests.get_mut(DEFAULT_MODEL).unwrap();
+        *pending -= 1;
+        if *pending == 0 {
+            self.model_requests.remove(DEFAULT_MODEL);
+        }
+        *self.model_requests.entry(model.to_owned()).or_default() += 1;
+    }
+
     fn snapshot(&self) -> Value {
         json!({
             "requests": self.completed + self.failed + self.cancelled + self.active,
+            "model_requests": self.model_requests,
             "active": self.active, "completed": self.completed, "failed": self.failed,
             "cancelled": self.cancelled, "reported": self.reported,
             "credits": (self.reported > 0).then_some(self.credits)
@@ -98,7 +118,12 @@ impl Stats {
 
     fn total(&self) -> Usage {
         let (a, b) = (&self.messages, &self.responses);
+        let mut model_requests = a.model_requests.clone();
+        for (model, requests) in &b.model_requests {
+            *model_requests.entry(model.clone()).or_default() += requests;
+        }
         Usage {
+            model_requests,
             active: a.active + b.active,
             completed: a.completed + b.completed,
             failed: a.failed + b.failed,
@@ -143,6 +168,15 @@ async fn verify_identity(binary: &Path, expected: &Identity) -> Checked<()> {
 
 impl Proxy {
     pub async fn start(binary: PathBuf, identity: Identity, port: u16) -> Checked<Self> {
+        Self::start_with_log(binary, identity, port, RuntimeLog::default()).await
+    }
+
+    pub async fn start_with_log(
+        binary: PathBuf,
+        identity: Identity,
+        port: u16,
+        log: RuntimeLog,
+    ) -> Checked<Self> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))
             .await
             .map_err(|_| "本机代理端口不可用，请在设置中改用其他端口")?;
@@ -170,6 +204,7 @@ impl Proxy {
             stop,
             permits: Arc::new(Semaphore::new(2)),
             stats: Mutex::default(),
+            log,
         });
         drop(session);
         let routes = Router::new()
@@ -190,6 +225,7 @@ impl Proxy {
                 })
                 .await;
         });
+        server.log.started(addr.port());
         Ok(Self { server, addr, task })
     }
 
@@ -206,6 +242,7 @@ impl Proxy {
             self.task.abort();
             let _ = (&mut self.task).await;
         }
+        self.server.log.info("代理已停止");
     }
 
     pub fn local_key(&self) -> &str {
@@ -249,14 +286,15 @@ impl Proxy {
     pub fn snapshot(&self) -> Value {
         let s = &self.server;
         let stats = s.stats.lock().unwrap();
-        let total = stats.total();
+        let usage = stats.usage();
+        let total = &usage["total"];
         json!({
             "url":format!("http://{}", self.addr), "model":s.default_model,
             // Only the suffix is sent with periodic status updates.
             "key_suffix": &s.key[s.key.len() - 4..],
-            "models":s.models, "sandbox":s.sandbox, "active":total.active,
-            "completed":total.completed,"failed":total.failed,"cancelled":total.cancelled,
-            "usage":stats.usage(),
+            "models":s.models, "sandbox":s.sandbox, "active":total["active"],
+            "completed":total["completed"],"failed":total["failed"],"cancelled":total["cancelled"],
+            "usage":usage,
             "recent":stats.recent
         })
     }
@@ -296,6 +334,7 @@ async fn authenticate(State(s): State<Shared>, req: Request, next: Next) -> Resp
         || h.contains_key("sec-fetch-site")
         || !supplied.is_some_and(|v| bool::from(v.as_bytes().ct_eq(s.key.as_bytes())))
     {
+        s.log.warn("401 · 本机接口鉴权失败，已拒绝请求");
         return error_response(
             protocol,
             StatusCode::UNAUTHORIZED,
@@ -364,6 +403,7 @@ async fn messages(State(s): State<Shared>, req: Request) -> Response {
         .get("anthropic-version")
         .is_some_and(|v| v == ANTHROPIC_VERSION)
     {
+        s.log.warn("400 · Messages 缺少有效的 anthropic-version");
         return error_response(
             Protocol::Messages,
             StatusCode::BAD_REQUEST,
@@ -398,6 +438,8 @@ impl Outcome {
 
 struct RequestLog {
     output: Output,
+    model: String,
+    stream: bool,
     server: Shared,
     start: Instant,
     outcome: Outcome,
@@ -432,13 +474,17 @@ impl Drop for RequestLog {
         } else {
             "Messages"
         };
-        stats.recent.truncate(29);
-        stats.recent.push_front(json!({
-            "outcome":outcome,"reason":error,"model":self.output.model,"protocol":protocol,
+        let activity = json!({
+            "outcome":outcome,"reason":error,"model":self.model,"protocol":protocol,
+            "stream":self.stream,
             "duration_ms":self.start.elapsed().as_millis() as u64,
             "credits":self.output.credits,
-            "at":std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64
-        }));
+            "at":now_ms()
+        });
+        stats.recent.truncate(29);
+        stats.recent.push_front(activity.clone());
+        drop(stats);
+        self.server.log.request(activity);
     }
 }
 
@@ -446,6 +492,7 @@ async fn generate(s: Shared, p: Protocol, req: Request) -> Response {
     let permit = match s.permits.clone().try_acquire_owned() {
         Ok(permit) => permit,
         Err(_) => {
+            s.log.warn("429 · CLI 并发已满，已拒绝请求");
             return error_response(
                 p,
                 StatusCode::TOO_MANY_REQUESTS,
@@ -460,11 +507,18 @@ async fn generate(s: Shared, p: Protocol, req: Request) -> Response {
     .await
     {
         Ok(Ok(Json(value))) => value,
-        Ok(Err(e)) => return error_response(p, e.status(), "expected a JSON request under 1 MiB"),
-        Err(_) => return error_response(p, StatusCode::REQUEST_TIMEOUT, "request body timeout"),
+        Ok(Err(e)) => {
+            s.log.warn("请求不是有效的 JSON 或超过 1 MiB");
+            return error_response(p, e.status(), "expected a JSON request under 1 MiB");
+        }
+        Err(_) => {
+            s.log.warn("408 · 读取请求超时");
+            return error_response(p, StatusCode::REQUEST_TIMEOUT, "request body timeout");
+        }
     };
     let requested = body["model"].as_str().unwrap_or_default();
     let Some(model) = crate::models::resolve(&s.models, p, requested) else {
+        s.log.warn("400 · 请求的模型不在 CLI 模型列表中");
         return error_response(
             p,
             StatusCode::BAD_REQUEST,
@@ -473,11 +527,17 @@ async fn generate(s: Shared, p: Protocol, req: Request) -> Response {
     };
     let stream = match validate(p, &body) {
         Ok(v) => v,
-        Err(e) => return error_response(p, StatusCode::BAD_REQUEST, &e),
+        Err(e) => {
+            // Validation errors can include arbitrary client-supplied field names.
+            s.log.warn("400 · 请求参数无效或不受支持");
+            return error_response(p, StatusCode::BAD_REQUEST, &e);
+        }
     };
-    s.stats.lock().unwrap().endpoint(p).active += 1;
+    s.stats.lock().unwrap().endpoint(p).begin(model);
     let mut turn = RequestLog {
         output: Output::new(p, model.to_owned()),
+        model: model.to_owned(),
+        stream,
         server: s.clone(),
         start: Instant::now(),
         outcome: Outcome::Cancelled,
@@ -497,9 +557,20 @@ async fn generate(s: Shared, p: Protocol, req: Request) -> Response {
             return error_response(p, StatusCode::BAD_GATEWAY, e);
         }
     };
-    if model == DEFAULT_MODEL && requested != DEFAULT_MODEL {
-        // Report the actual CLI selection when a built-in Claude name fell back.
-        turn.output.model = session.model().unwrap_or(DEFAULT_MODEL).to_owned();
+    if model == DEFAULT_MODEL
+        && let Some(selected) = session.model()
+    {
+        s.stats
+            .lock()
+            .unwrap()
+            .endpoint(p)
+            .resolve_default(selected);
+        turn.model = selected.to_owned();
+        // Preserve the explicit alias on the wire, but report the CLI selection
+        // for built-in Claude names that fell back to the default.
+        if requested != DEFAULT_MODEL {
+            turn.output.model = selected.to_owned();
+        }
     }
     if model != DEFAULT_MODEL
         && session.model() != Some(model)

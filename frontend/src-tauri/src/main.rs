@@ -4,13 +4,16 @@ mod proxy;
 mod tray;
 
 fn main() {
+    let log = kicooper::runtime_log::RuntimeLog::default();
     tauri::Builder::default()
-        .manage(proxy::DesktopProxy::default())
+        .manage(proxy::DesktopProxy::new(log.clone()))
+        .manage(log)
         .setup(tray::setup)
         .invoke_handler(tauri::generate_handler![
             tray::hide_proxy,
             tray::quit_proxy,
             proxy::proxy_action,
+            proxy::proxy_logs,
             proxy::proxy_secret,
             proxy::import_cc_switch,
             proxy::proxy_text
