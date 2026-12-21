@@ -201,17 +201,14 @@ async fn authenticates_and_serves_json_and_sse_through_fresh_cli_sessions() {
         );
     }
     let stats = fixture.proxy.snapshot();
+    let key = fixture.proxy.local_key();
+    assert_eq!(stats["key_suffix"], &key[key.len() - 4..]);
     assert_eq!(stats["completed"], 4);
     assert_eq!(stats["active"], 0);
     assert_eq!(stats["recent"][0]["credits"], 0.25);
     assert!(stats["recent"][0].get("input_tokens").is_none());
     assert!(stats["recent"][0].get("output_tokens").is_none());
-    for secret in [
-        fixture.proxy.local_key(),
-        "first@example.org",
-        "private text",
-        "Hello",
-    ] {
+    for secret in [key, "first@example.org", "private text", "Hello"] {
         assert!(!stats.to_string().contains(secret));
     }
     fixture.stop().await;
@@ -224,6 +221,11 @@ async fn rejects_invalid_keys_browser_requests_and_tools_before_opening_acp() {
     for path in ["messages", "responses"] {
         let mut body = turn(path, false);
         for request in [
+            fixture.client.post(fixture.url(path)),
+            fixture
+                .client
+                .post(fixture.url(path))
+                .header("x-api-key", "invalid"),
             fixture
                 .client
                 .post(fixture.url(path))

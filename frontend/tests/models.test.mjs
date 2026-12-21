@@ -12,7 +12,7 @@ before(async () => {
   });
   await server.listen();
   origin = server.resolvedUrls.local[0];
-  browser = await chromium.launch({ channel: "chrome", headless: true });
+  browser = await chromium.launch({ channel: "chrome", executablePath: process.env.CHROME_BIN, headless: true });
 });
 after(async () => {
   await browser?.close();
@@ -68,8 +68,8 @@ test("the model count opens the CLI list and the account opens login details", a
   await page.getByRole("heading", { name: "Kiro CLI 登录" }).waitFor();
   assert.equal(await page.getByRole("combobox").count(), 0);
   await button("返回主页").click();
-  for (const name of [/^Responses OpenAI/, /^Messages Anthropic/, /^单轮对话/]) {
-    await page.getByRole("button", { name }).click();
+  for (const name of ["Responses", "Messages", "单轮对话"]) {
+    await button(name).click();
     assert.equal(await page.getByRole("combobox").inputValue(), model);
     if (await page.getByRole("textbox").count() === 0) {
       assert.ok((await page.locator("pre").innerText()).includes(model));
@@ -100,11 +100,11 @@ test("a CLI with no named choices still exposes its default via the model list",
   await page.getByRole("heading", { name: "模型列表" }).waitFor();
   assert.ok(await page.getByRole("radio", { name: "跟随 CLI" }).isChecked());
   assert.equal(await page.getByRole("listitem").count(), 0);
-  await page.getByText(/未返回可选模型/).waitFor();
+  assert.equal(await page.getByRole("searchbox").count(), 0);
 });
 
-test("CLI preferences configure the local proxy and stopping returns to the signed-in home", async t => {
-  const page = await preview(t, "?cli=ready", "Kiro CLI 已登录");
+test("CLI preferences configure the local proxy and the switch starts and stops it", async t => {
+  const page = await preview(t, "?cli=ready", "本机代理未启动");
   const button = name => page.getByRole("button", { name, exact: true });
   const port = page.getByRole("spinbutton", { name: "本机端口" });
   await button("偏好设置").click();
@@ -113,14 +113,102 @@ test("CLI preferences configure the local proxy and stopping returns to the sign
   assert.ok(await page.getByRole("checkbox", { name: "打开应用时自动开启代理" }).isEnabled());
   await port.fill("8543");
   await button("返回主页").click();
-  await button("开启本机代理").click();
+  await page.getByRole("switch", { name: "启动代理" }).click();
   await page.getByRole("heading", { name: "本机代理已就绪" }).waitFor();
-  await page.getByText("127.0.0.1:8543", { exact: true }).waitFor();
+  await page.getByText("http://127.0.0.1:8543", { exact: true }).waitFor();
   await button("偏好设置").click();
   assert.ok(await port.isDisabled());
   await button("返回主页").click();
   await page.getByRole("switch", { name: "停止代理" }).click();
-  await page.getByRole("heading", { name: "Kiro CLI 已登录" }).waitFor();
-  await page.getByText("尚未监听").waitFor();
-  await button("开启本机代理").waitFor();
+  await page.getByRole("heading", { name: "本机代理未启动" }).waitFor();
+  assert.equal(await button("复制密钥").count(), 0);
+  assert.ok(!await page.getByRole("switch").isChecked());
+});
+
+test("the dashboard shows and copies the current key only while the proxy is running", async t => {
+  const page = await preview(t, "?cli=ready", "本机代理未启动");
+  const button = name => page.getByRole("button", { name, exact: true });
+  const start = page.getByRole("switch", { name: "启动代理" });
+  const key = page.locator('code[aria-label="API 密钥"]');
+  async function copy(name) {
+    await button(name).click();
+    await button(name).getByText("已复制").waitFor();
+    return page.evaluate(() => navigator.clipboard.readText());
+  }
+  assert.equal(await key.count(), 0);
+  await start.click();
+  await button("显示密钥").waitFor();
+  assert.equal(await copy("复制地址"), "http://127.0.0.1:8337");
+  const secret = await copy("复制密钥");
+  assert.match(secret, /^kp_[a-f0-9]{32}$/);
+  const mask = await key.textContent();
+  assert.match(mask, /^kp_•+[a-f0-9]{4}$/);
+  assert.ok(mask.endsWith(secret.slice(-4)));
+  assert.ok(!(await page.content()).includes(secret));
+  await button("显示密钥").click();
+  await page.getByText(secret, { exact: true }).waitFor();
+  await button("隐藏密钥").click();
+  assert.equal(await key.textContent(), mask);
+
+  for (const endpoint of ["Responses", "Messages"]) {
+    await button(endpoint).click();
+    assert.equal(await key.textContent(), mask);
+    assert.equal(await copy("复制密钥"), secret);
+    assert.ok(!(await copy("复制示例")).includes(secret));
+    await button("返回主页").click();
+  }
+  await page.setViewportSize({ width: 320, height: 480 });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await button("显示密钥").click();
+  await page.getByText(secret, { exact: true }).waitFor();
+  assert.ok(await page.locator(".kp-body").evaluate(el => el.scrollWidth <= el.clientWidth));
+  await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+  await button("显示密钥").waitFor();
+  assert.equal(await key.textContent(), mask);
+  assert.ok(!await page.evaluate(value => JSON.stringify(localStorage).includes(value), secret));
+
+  await page.getByRole("switch", { name: "停止代理" }).click();
+  await start.waitFor();
+  assert.equal(await key.count(), 0);
+  assert.equal(await button("复制密钥").count(), 0);
+  await start.click();
+  assert.notEqual(await copy("复制密钥"), secret);
+});
+
+test("desktop secret reads are on demand and a late reply stays hidden after blur", async t => {
+  const page = await browser.newPage({ reducedMotion: "reduce", permissions: ["clipboard-read", "clipboard-write"] });
+  t.after(() => page.close());
+  page.setDefaultTimeout(6000);
+  await page.addInitScript(() => {
+    window.isTauri = true;
+    window.reads = [];
+    window.__TAURI_INTERNALS__ = {
+      async invoke(command, args) {
+        if (command === "proxy_action") return {
+          state: "running", revision: "current",
+          service: { url: "http://127.0.0.1:8337", key_suffix: "1234", models: ["kiro-default"] },
+        };
+        if (command !== "proxy_secret") throw new Error(command);
+        window.reads.push(args.revision);
+        if (window.reads.length === 1) return new Promise(resolve => { window.finishRead = resolve; });
+        return "kp_test_1234";
+      },
+    };
+  });
+  await page.goto(origin);
+  const reveal = page.getByRole("button", { name: "显示密钥" });
+  await reveal.waitFor();
+  assert.deepEqual(await page.evaluate(() => window.reads), []);
+  await reveal.click();
+  await page.waitForFunction(() => !!window.finishRead);
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event("blur"));
+    window.finishRead("kp_test_1234");
+  });
+  await reveal.waitFor();
+  assert.ok(!(await page.content()).includes("kp_test_1234"));
+  await page.getByRole("button", { name: "复制密钥" }).click();
+  await page.getByText("已复制").waitFor();
+  assert.deepEqual(await page.evaluate(() => window.reads), ["current", "current"]);
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), "kp_test_1234");
 });
