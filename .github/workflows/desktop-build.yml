@@ -1,0 +1,96 @@
+name: Desktop build
+
+on:
+  push:
+    branches: [main, ci/desktop-build]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-build-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-x64
+            runner: windows-2025
+          - platform: macos-arm64
+            runner: macos-15
+          - platform: macos-x64
+            runner: macos-15-intel
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Set up Rust
+        run: |
+          rustup update stable
+          rustup default stable
+          rustc --version
+          cargo --version
+
+      - name: Test Rust library and CLI
+        run: cargo test --locked
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Test frontend
+        working-directory: frontend
+        run: npm test
+
+      - name: Build Windows desktop executable
+        if: runner.os == 'Windows'
+        working-directory: frontend
+        run: npm run tauri -- build --no-bundle
+
+      - name: Package Windows executable
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force artifacts | Out-Null
+          Copy-Item frontend/src-tauri/target/release/kicooper-desktop.exe artifacts/Kicooper-windows-x64.exe
+
+      - name: Build macOS desktop application
+        if: runner.os == 'macOS'
+        working-directory: frontend
+        env:
+          APPLE_SIGNING_IDENTITY: '-'
+        run: npm run tauri -- build --bundles app
+
+      - name: Package macOS application
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          mkdir -p artifacts
+          ditto -c -k --sequesterRsrc --keepParent frontend/src-tauri/target/release/bundle/macos/Kicooper.app "artifacts/Kicooper-${{ matrix.platform }}.zip"
+
+      - name: Upload desktop artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: Kicooper-${{ matrix.platform }}
+          path: artifacts/
+          if-no-files-found: error
+          retention-days: 14
