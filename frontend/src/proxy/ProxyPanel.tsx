@@ -25,7 +25,8 @@ import ScrollText from "lucide-react/icons/scroll-text";
 import Search from "lucide-react/icons/search";
 import Settings2 from "lucide-react/icons/settings-2";
 import X from "lucide-react/icons/x";
-import { command, copySecret, demo, readLogs, readSecret, sendText, type Command, type LogEntry, type Snapshot, type Usage } from "./runtime";
+import { command, copySecret, demo, readAccountUsage, readLogs, readSecret, sendText,
+  type AccountUsage, type Command, type LogEntry, type Snapshot, type Usage } from "./runtime";
 import brand from "../assets/kicooper-logo-transparent.png";
 import "./proxy.css";
 
@@ -371,16 +372,61 @@ function ModelChart({usage}: {usage: Usage}) {
   </section>;
 }
 
+const formatCredits = (value: number) => value.toLocaleString("zh-CN", {maximumSignificantDigits: 10});
+const poolLabels = { plan: "套餐", bonus: "赠送额度", addon: "加购额度" };
+
+function AccountCredits({ revision }: { revision: string }) {
+  const [request, setRequest] = useState(0);
+  const [result, setResult] = useState<(AccountUsage & { updated: string }) | string>();
+  useEffect(() => {
+    let active = true;
+    readAccountUsage(revision).then(
+      value => { if (active) setResult({ ...value, updated: logTime.format(Date.now()) }); },
+      cause => { if (active) setResult(String(cause)); },
+    );
+    return () => { active = false; };
+  }, [revision, request]);
+
+  const loading = result === undefined;
+  const usage = typeof result === "object" ? result : undefined;
+  return <section className="kp-quota" aria-label="Kiro 账户用量" aria-busy={loading}>
+    <div className="kp-between">
+      <strong>Kiro 账户用量{demo && " · 示例"}</strong>
+      {usage?.plan && <span className="kp-plan">{usage.plan}</span>}
+      <button className="kp-icon" aria-label="刷新账户用量" title="刷新账户用量" disabled={loading}
+        onClick={() => { setResult(undefined); setRequest(request + 1); }}>
+        <RefreshCw size={15} className={loading ? "spin" : ""}/>
+      </button>
+    </div>
+    {loading && <small role="status">正在查询账户用量…</small>}
+    {typeof result === "string" && <p className="kp-failed" role="alert">{result}</p>}
+    {usage?.pools.map(({ kind, used, limit, expires_in_days: days }, i) =>
+      <div className="kp-pool" key={i} data-exceeded={limit != null && used > limit}>
+        <div className="kp-between">
+          <span>{poolLabels[kind]}已用 <strong>{formatCredits(used)}{limit != null && " / " + formatCredits(limit)}</strong> credits</span>
+          {limit != null && <span>{used > limit ? "超出 " : "剩余 "}{formatCredits(Math.abs(limit - used))}</span>}
+        </div>
+        {limit != null && limit > 0 && <div className="kp-bar" aria-hidden="true">
+          <div style={{ width: Math.min(100, used / limit * 100) + "%" }}/>
+        </div>}
+        {days != null && <small>{days === 0 ? "今天到期" : days + " 天后到期"}</small>}
+      </div>)}
+    {usage && <div className="kp-between">
+      {usage.reset && <small>套餐 {usage.reset} 重置</small>}
+      <small>更新于 {usage.updated}</small>
+    </div>}
+  </section>;
+}
+
 function Events({data}:{data:Snapshot}) {
   const [path,setPath] = useState("");
   const s = data.service;
-  if (!s) return null;
+  if (!s) return <p className="kp-empty">启动代理后可查看本机请求统计</p>;
   const usage = path ? s.usage.endpoints[path] : s.usage.total;
   const rows = s.recent.filter(row => !path || path === "/v1/" + row.protocol.toLowerCase());
-  const format = (value: number) => value.toLocaleString("zh-CN", {maximumSignificantDigits: 10});
   const url = s.url + "/v1/usage" + path.replace("/v1/", "/");
   return <>
-    <label className="kp-line">本次启动以来
+    <label className="kp-line">本次代理启动以来
       <select aria-label="查询接口" value={path} onChange={e=>setPath(e.target.value)}>
         <option value="">全部接口</option>
         {Object.keys(s.usage.endpoints).map(endpoint=><option key={endpoint}>{endpoint}</option>)}
@@ -388,7 +434,7 @@ function Events({data}:{data:Snapshot}) {
     </label>
     <div className="kp-line">
       <span>累计 {usage.requests} 次请求<small>其中 {usage.reported} 次上报额度</small></span>
-      <strong>{usage.credits == null ? (usage.requests ? "未上报" : "—") : format(usage.credits)+" credits"}</strong>
+      <strong>{usage.credits == null ? (usage.requests ? "未上报" : "—") : formatCredits(usage.credits)+" credits"}</strong>
     </div>
     <div className="kp-totals">
       {([["完成", usage.completed], ["失败", usage.failed], ["中断",usage.cancelled], ["进行中",usage.active]] as const).map(([name,value]) =>
@@ -402,7 +448,7 @@ function Events({data}:{data:Snapshot}) {
     {rows.length===0 && <p className="kp-empty">暂无请求明细</p>}
     {rows.map((row,i)=><div className="kp-line" key={row.at+"-"+i}>
       <span className="kp-info"><strong>{row.protocol} · {row.model}</strong>
-        <small>{new Date(row.at).toLocaleTimeString("zh-CN",{hour12:false})} · {row.duration_ms} ms · {row.credits == null ? "未上报" : format(row.credits)+" credits"}</small></span>
+        <small>{new Date(row.at).toLocaleTimeString("zh-CN",{hour12:false})} · {row.duration_ms} ms · {row.credits == null ? "未上报" : formatCredits(row.credits)+" credits"}</small></span>
       <span className={row.outcome==="failed"?"kp-failed":""}>{reasons[row.reason??""]??outcomes[row.outcome]}</span>
     </div>)}
   </>;
@@ -433,6 +479,7 @@ export function ProxyPanel() {
       if(current.current?.revision!==next.revision){
         setModel(followCli);
         if(current.current?.service && !next.service)setView(page => page === "logs" ? page : "home");
+        else if(!next.service && next.state !== "ready")setView(page => page === "activity" ? "home" : page);
       }
       current.current=next;setData(next);
     } catch(cause) {
@@ -535,10 +582,8 @@ export function ProxyPanel() {
             </button>
           </>}
           <nav className="kp-shortcuts" aria-label="工具">
-            {connected && <>
-              <button onClick={()=>nav("test")}><MessageCircleMore size={16}/>单轮对话</button>
-              <button onClick={()=>nav("activity")}><ChartColumn size={16}/>用量查询</button>
-            </>}
+            {connected && <button onClick={()=>nav("test")}><MessageCircleMore size={16}/>单轮对话</button>}
+            {(connected || data?.state==="ready") && <button onClick={()=>nav("activity")}><ChartColumn size={16}/>用量查询</button>}
             <button onClick={()=>nav("logs")}><ScrollText size={16}/>运行日志</button>
           </nav>
         </>}
@@ -568,7 +613,10 @@ export function ProxyPanel() {
         </>}
         {data&&(view==="responses"||view==="messages")&&<Connection key={view} data={data} messages={view==="messages"} model={model} onModel={setModel}
           checking={disabled} onCheck={()=>void execute("check")}/>}
-        {data&&view==="activity"&&<Events data={data}/>}
+        {data&&view==="activity"&&<>
+          <AccountCredits key={data.revision} revision={data.revision}/>
+          <Events data={data}/>
+        </>}
         {view==="logs"&&<RuntimeLogs/>}
         {data&&service&&view==="test"&&<Chat key={data.revision} data={data} model={model} onModel={setModel}/>}
       </div>

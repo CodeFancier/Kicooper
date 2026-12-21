@@ -19,6 +19,7 @@ Local application  →  Kicooper proxy  →  Kiro CLI (ACP V3)
 
 - **Local proxy** — start and stop the service from the desktop app; no terminal needs to remain open.
 - **Model management** — discover, search, select, and copy available model IDs, or follow the CLI default (`kiro-default`).
+- **Kiro account usage** — check your plan, credits used and remaining, and billing reset date even when the proxy is stopped.
 - **Request statistics** — compare request counts and percentages by model across both APIs or for one endpoint.
 - **Runtime logs** — review proxy events and request outcomes, filter by severity, and copy the visible entries.
 - **Developer-friendly API** — JSON and SSE streaming responses, ready-to-copy request examples, and a built-in single-turn chat.
@@ -129,7 +130,11 @@ The bridge supports text conversations. It accepts the clients’ optional tool 
 
 ### Query usage
 
-Open **用量查询** on the running dashboard and choose all endpoints, Responses, or Messages. The **模型请求量** chart ranks models by request count and shows each model's share of the selected traffic. The copy button provides the matching curl command.
+Open **用量查询** with a confirmed Kiro CLI login. The **Kiro 账户用量** section shows your account's credit usage across clients, including the plan limit and reset date when available. Bonus and add-on credits appear separately. Click the refresh icon to check again.
+
+The desktop app calls the Kiro CLI V3 ACP extension `_kiro/account/getUsage` when you open the page or refresh it. This works with the proxy stopped and sends no prompt. If your CLI or account does not provide usage data, you can still view local statistics while the proxy is running.
+
+Under **本次代理启动以来**, choose all endpoints, Responses, or Messages to filter local statistics. The **模型请求量** chart ranks models by request count and shows each model's share of the selected traffic. The copy button provides the matching curl command. The local HTTP API returns only proxy statistics.
 
 ```sh
 curl http://127.0.0.1:8337/v1/usage -H "Authorization: Bearer $KICOOPER_API_KEY"
@@ -146,7 +151,7 @@ Counters start at proxy startup and reset on restart. They include JSON and stre
 
 `model_requests` groups requests by resolved Kiro model ID. An in-flight request using the CLI default counts under `kiro-default` until Kiro reports its selection. If no selection is available, it stays under `kiro-default`.
 
-`reported` counts requests with credit data from Kiro CLI. `credits` sums those reports and is `null` when none are available. This local view cannot determine the remaining account quota or exact token counts.
+`reported` counts requests with credit data from Kiro CLI. `credits` sums those reports and is `null` when none are available. These requests may already be included in the account total. Kicooper keeps the two figures separate.
 
 ### Runtime logs
 

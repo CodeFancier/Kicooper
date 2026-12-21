@@ -56,7 +56,7 @@ test("the tray dashboard fits without scrolling and groups connection options", 
   await page.getByRole("heading", { name: "本机代理已就绪" }).waitFor();
 });
 
-test("before startup only logs are available in the toolbar and a changed account needs confirmation", async t => {
+test("only logs are available until a changed account is confirmed", async t => {
   const page = await preview(t, "?cli=changed", "请确认当前账户");
   const tools = page.getByRole("navigation", { name: "工具" });
   assert.deepEqual(await tools.getByRole("button").allTextContents(), ["运行日志"]);
@@ -68,6 +68,14 @@ test("before startup only logs are available in the toolbar and a changed accoun
   await page.getByRole("button", { name: "确认账户并启动" }).click();
   await tools.getByRole("button", { name: "单轮对话" }).waitFor();
   await tools.getByRole("button", { name: "用量查询" }).waitFor();
+});
+
+test("a signed-in account can check its quota without starting the proxy", async t => {
+  const page = await preview(t, "?cli=ready", "本机代理未启动");
+  await page.getByRole("button", { name: "用量查询" }).click();
+  await page.getByRole("region", { name: "Kiro 账户用量" }).getByText(/KIRO PRO/).waitFor();
+  assert.equal(await page.getByRole("combobox", { name: "查询接口" }).count(), 0);
+  assert.equal(await page.getByRole("button", { name: "复制用量查询命令" }).count(), 0);
 });
 
 test("the model count opens the CLI list and the account opens login details", async t => {
@@ -258,6 +266,72 @@ test("desktop secret reads are on demand and a late reply stays hidden after blu
   assert.equal(await page.evaluate(() => navigator.clipboard.readText()), "kp_test_1234");
 });
 
+test("account usage is on demand, retries independently and discards stale replies", async t => {
+  const page = await browser.newPage({ reducedMotion: "reduce" });
+  t.after(() => page.close());
+  page.setDefaultTimeout(6000);
+  await page.addInitScript(() => {
+    window.isTauri = true;
+    window.reads = [];
+    window.revision = "first";
+    const total = { requests: 2, reported: 2, completed: 2, failed: 0, active: 0, cancelled: 0,
+      credits: 0.75, model_requests: { auto: 2 } };
+    const messages = { ...total, requests: 1, reported: 1, completed: 1, credits: 0.25, model_requests: { auto: 1 } };
+    const quota = { plan: "KIRO PRO", reset: "2027-01-01",
+      pools: [{ kind: "plan", used: 23.25, limit: 100, expires_in_days: null }] };
+    window.__TAURI_INTERNALS__ = {
+      async invoke(command, args) {
+        if (command === "proxy_action") return {
+          state: "running", revision: window.revision, identity: { provider: "Google", email: null },
+          service: { url: "http://127.0.0.1:8337", key_suffix: "1234", models: [], recent: [],
+            usage: { total, endpoints: { "/v1/messages": messages } } },
+        };
+        if (command !== "proxy_account_usage") throw new Error(command);
+        window.reads.push(args.revision);
+        if (window.reads.length === 1) throw "账户用量暂不可用";
+        if (window.reads.length === 3) return new Promise(resolve => { window.finishRead = () => resolve(quota); });
+        return args.revision === "first" ? quota : { ...quota, plan: "KIRO FREE" };
+      },
+    };
+  });
+  await page.goto(origin);
+  const open = page.getByRole("button", { name: "用量查询" });
+  const account = page.getByRole("region", { name: "Kiro 账户用量" });
+  const refresh = account.getByRole("button", { name: "刷新账户用量" });
+  const filter = page.getByRole("combobox", { name: "查询接口" });
+  await open.waitFor();
+  assert.deepEqual(await page.evaluate(() => window.reads), []);
+  await open.click();
+  await account.getByRole("alert").waitFor();
+  await page.getByText("0.75 credits", { exact: true }).waitFor();
+  await refresh.click();
+  await account.getByText(/KIRO PRO/).waitFor();
+  assert.equal(await account.getByRole("alert").count(), 0);
+  await filter.selectOption("/v1/messages");
+  await page.getByText("0.25 credits", { exact: true }).waitFor();
+  const summary = await account.innerText();
+  for (const value of ["23.25", "100", "76.75", "2027-01-01"]) {
+    assert.ok(summary.includes(value), `Missing ${value} in ${summary}`);
+  }
+  assert.deepEqual(await page.evaluate(() => window.reads), ["first", "first"]);
+  await refresh.click();
+  await page.waitForFunction(() => !!window.finishRead);
+  assert.ok(await refresh.isDisabled());
+  await page.getByRole("button", { name: "返回主页" }).click();
+  await open.click();
+  await account.getByRole("status").waitFor();
+  assert.equal(await page.evaluate(() => window.reads.length), 3);
+  await page.evaluate(() => {
+    window.revision = "next";
+    window.dispatchEvent(new Event("focus"));
+  });
+  await account.getByText(/KIRO FREE/).waitFor();
+  await page.evaluate(() => window.finishRead());
+  await filter.selectOption("/v1/messages");
+  assert.match(await account.innerText(), /KIRO FREE/);
+  assert.deepEqual(await page.evaluate(() => window.reads), ["first", "first", "first", "next"]);
+});
+
 test("usage filters session totals, recent activity and the API command", async t => {
   const page = await preview(t);
   await page.getByRole("button", { name: "用量查询" }).click();
@@ -281,6 +355,7 @@ test("model bars show request counts and shares for the selected endpoint", asyn
   assert.deepEqual(await rows.locator("code").allTextContents(), ["claude-sonnet-4.5", "auto", "claude-haiku-4.5"]);
   assert.deepEqual(await rows.locator("span").allTextContents(), ["3 次 50%", "2 次 33.3%", "1 次 16.7%"]);
   assert.equal(await rows.first().locator(".kp-bar div").evaluate(el => el.style.width), "50%");
+  await page.getByRole("region", { name: "Kiro 账户用量" }).getByText(/KIRO PRO/).waitFor();
   await capture(page, "kicooper-usage");
   await page.getByRole("combobox", { name: "查询接口" }).selectOption("/v1/responses");
   assert.deepEqual(await rows.locator("code").allTextContents(), ["claude-sonnet-4.5", "auto"]);

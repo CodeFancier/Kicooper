@@ -1,5 +1,6 @@
 //! UI state for the CLI-backed proxy. No upstream credentials enter the WebView.
 use kicooper::{
+    account_usage,
     cli_identity::{self, Identity},
     cli_proxy::Proxy,
     runtime_log::RuntimeLog,
@@ -220,6 +221,29 @@ pub(crate) async fn proxy_action(
 #[tauri::command]
 pub(crate) fn proxy_logs(log: State<'_, RuntimeLog>) -> std::collections::VecDeque<Value> {
     log.snapshot()
+}
+
+// Query on demand, outside the controller lock and the local HTTP API.
+#[tauri::command]
+pub(crate) async fn proxy_account_usage(
+    state: State<'_, DesktopProxy>,
+    revision: String,
+) -> Result<Value, &'static str> {
+    let (binary, identity) = {
+        let controller = state.0.lock().await;
+        if controller.revision != revision || controller.changed {
+            return Err("请重新确认 Kiro CLI 账户");
+        }
+        (
+            controller.binary.clone().ok_or("未找到 Kiro CLI")?,
+            controller.identity.clone().ok_or("请先登录 Kiro CLI")?,
+        )
+    };
+    let usage = account_usage::read(&binary, &identity).await?;
+    if state.0.lock().await.revision != revision {
+        return Err("账户或代理状态已变化，请刷新后重试");
+    }
+    Ok(usage)
 }
 
 #[tauri::command]

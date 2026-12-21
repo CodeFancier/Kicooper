@@ -10,6 +10,7 @@ use tokio::{io::AsyncReadExt, process::Command};
 
 const INVALID: &str = "无法解析 Kiro CLI 登录状态，请检查 CLI 版本";
 const UNAVAILABLE: &str = "无法运行 Kiro CLI，请检查安装";
+pub(crate) const CHANGED: &str = "Kiro CLI 登录已变化，请确认账户后重新启动代理";
 const MAX_OUTPUT: u64 = 64 * 1024;
 
 // Keep account/profile identifiers private and out of logs. A CLI that only
@@ -37,6 +38,16 @@ impl Identity {
             || self.user.is_some()
             || self.account.is_some()
             || self.profile_id.is_some()
+    }
+
+    pub(crate) async fn verify(&self, binary: &Path) -> crate::Checked<()> {
+        if !self.identifiable() {
+            return Err("CLI 未提供可核对的身份，请检查网络并重新登录");
+        }
+        if read(binary).await?.as_ref() != Some(self) {
+            return Err(CHANGED);
+        }
+        Ok(())
     }
 }
 

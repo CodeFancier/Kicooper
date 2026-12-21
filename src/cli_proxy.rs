@@ -5,7 +5,7 @@ mod discovery;
 use crate::{
     Checked,
     acp::{self, Event, Session},
-    cli_identity::{self, Identity},
+    cli_identity::{CHANGED, Identity},
     output::Output,
     request::{Protocol, prompt, validate},
     runtime_log::{RuntimeLog, now_ms},
@@ -26,7 +26,7 @@ use std::{
     collections::{BTreeMap, VecDeque},
     convert::Infallible,
     net::{Ipv4Addr, SocketAddr},
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -37,7 +37,6 @@ use tokio::{
 };
 use uuid::Uuid;
 
-const CHANGED: &str = "Kiro CLI 登录已变化，请确认账户后重新启动代理";
 const MESSAGES_PATH: &str = "/v1/messages";
 const RESPONSES_PATH: &str = "/v1/responses";
 const MODELS_PATH: &str = "/v1/models";
@@ -156,16 +155,6 @@ impl Drop for Proxy {
     }
 }
 
-async fn verify_identity(binary: &Path, expected: &Identity) -> Checked<()> {
-    if !expected.identifiable() {
-        return Err("CLI 未提供可核对的身份，请检查网络并重新登录");
-    }
-    if cli_identity::read(binary).await?.as_ref() != Some(expected) {
-        return Err(CHANGED);
-    }
-    Ok(())
-}
-
 impl Proxy {
     pub async fn start(binary: PathBuf, identity: Identity, port: u16) -> Checked<Self> {
         Self::start_with_log(binary, identity, port, RuntimeLog::default()).await
@@ -182,7 +171,7 @@ impl Proxy {
             .map_err(|_| "本机代理端口不可用，请在设置中改用其他端口")?;
         let addr = listener.local_addr().map_err(|_| "无法读取本机端口")?;
         let session = Session::connect(&binary).await?;
-        verify_identity(&binary, &identity).await?;
+        identity.verify(&binary).await?;
         let (stop, mut cancel) = watch::channel(false);
         let mut models = vec![DEFAULT_MODEL.to_owned()];
         for model in session
@@ -580,7 +569,7 @@ async fn generate(s: Shared, p: Protocol, req: Request) -> Response {
         return error_response(p, StatusCode::BAD_REQUEST, e);
     }
     // Check after session creation, immediately before any user input is sent.
-    if verify_identity(&s.binary, &s.identity).await.is_err() {
+    if s.identity.verify(&s.binary).await.is_err() {
         turn.outcome = Outcome::Failed("identity");
         s.stop.send_replace(true);
         return error_response(p, StatusCode::SERVICE_UNAVAILABLE, CHANGED);

@@ -1,9 +1,22 @@
 //! Opt-in smoke test. Does not read application files or print credentials.
 use kicooper::{
+    account_usage,
     cli_identity::{self, Identity},
     cli_proxy::Proxy,
 };
 use serde_json::{Value, json};
+
+#[tokio::test]
+#[ignore = "Reads account credits from the signed-in Kiro CLI without a prompt"]
+async fn cli_account_usage() {
+    let binary = cli_identity::locate().expect("Kiro CLI not found");
+    let account = cli_identity::read(&binary)
+        .await
+        .unwrap()
+        .expect("Run kiro-cli login first");
+    let usage = account_usage::read(&binary, &account).await.unwrap();
+    assert!(usage["pools"][0]["used"].is_number());
+}
 
 async fn connect() -> Proxy {
     let binary = cli_identity::locate().expect("Kiro CLI not found");
