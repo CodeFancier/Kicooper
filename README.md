@@ -83,14 +83,14 @@ Keep `frontend/dist` and `frontend/src-tauri/target` between builds. The fronten
 ## Usage
 
 1. Open Kicooper from the tray or menu bar, verify your Kiro CLI account, and start the proxy.
-2. Wait for it to become ready. The default address is `http://127.0.0.1:8337`.
-3. Choose a model or use the CLI default. Open the Responses or Messages panel to copy the temporary API key and request examples.
+2. Copy the address and API key from the dashboard. The default address is `http://127.0.0.1:8337`. The eye button reveals the key, and the copy button works even when the key is masked.
+3. Choose a model or use the CLI default. For the curl examples in Responses and Messages, set `KICOOPER_API_KEY` in your shell to the copied key.
 
-The proxy stays running when its window is closed. Stop it using the dashboard switch; the temporary API key expires when the proxy stops. You can enable automatic proxy startup or change the port in Preferences. Starting the proxy checks the login and model list without generating a response; inference requests may consume your Kiro quota.
+The proxy stays running when its window is closed. Stopping it with the dashboard switch invalidates the key. Each start generates a new key, so update your client after restarting. You can enable automatic startup or change the port in Preferences. Startup checks the login and model list without generating a response. Inference requests may consume your Kiro quota.
 
 ## Local API
 
-All endpoints accept `Authorization: Bearer <temporary-key>`.
+All endpoints require either `Authorization: Bearer <temporary-key>` or `x-api-key: <temporary-key>`.
 
 | Endpoint | Purpose |
 | --- | --- |

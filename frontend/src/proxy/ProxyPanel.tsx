@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
-  Activity, ArrowLeft, ArrowUp, ChevronRight, CircleAlert, Copy,
-  History, Layers, LoaderCircle, Minus, Power, RefreshCw, Search, Settings2,
-  SquareTerminal, Sun, Terminal, TextCursorInput, X,
+  Activity, ArrowLeft, ArrowUp, Check, ChevronRight, CircleAlert, Copy, Eye, EyeOff,
+  KeyRound, Layers, Link2, LoaderCircle, Minus, Power, RefreshCw, Search, Settings2,
+  Sun, Terminal, TextCursorInput, UserRound, X,
 } from "lucide-react";
-import { command, copySecret, demo, sendText, type Command, type Snapshot } from "./runtime";
+import { command, copySecret, demo, readSecret, sendText, type Command, type Snapshot } from "./runtime";
 import brand from "../assets/kicooper-logo-transparent.png";
 import "./proxy.css";
 
@@ -13,7 +13,7 @@ const titles = { home: "Kicooper", settings: "偏好设置", identity: "Kiro CLI
   responses: "Responses", messages: "Messages", activity: "最近活动", test: "单轮对话" };
 const followCli = "kiro-default";
 type View = keyof typeof titles;
-const labels = { running: "本机代理已就绪", ready: "Kiro CLI 已登录", missing: "未找到 Kiro CLI",
+const labels = { running: "本机代理已就绪", ready: "本机代理未启动", missing: "未找到 Kiro CLI",
   signed_out: "等待 CLI 登录", unknown: "需要确认身份", changed: "请确认当前账户" };
 const outcomes = { completed: "完成", failed: "失败", cancelled: "中断" };
 const reasons: Record<string, string> = {
@@ -22,9 +22,9 @@ const reasons: Record<string, string> = {
   upstream_auth: "请重新登录", tool_denied: "已拦截工具调用",
 };
 
-function CopyAction({ name, value, secret, compact }: {
-  name: string; value?: string; secret?: string; compact?: boolean;
-}) {
+type CopyProps = { name: string } & ({ value: string } | { revision: string });
+
+function CopyAction(props: CopyProps) {
   const [result, setResult] = useState("");
   useEffect(() => {
     if (!result) return;
@@ -33,23 +33,76 @@ function CopyAction({ name, value, secret, compact }: {
   }, [result]);
   async function copy() {
     try {
-      if (secret) await copySecret(secret);
-      else await navigator.clipboard.writeText(value ?? "");
+      if ("revision" in props) await copySecret(props.revision);
+      else await navigator.clipboard.writeText(props.value);
       setResult("已复制");
     } catch { setResult("复制失败"); }
   }
-  return <button className="kp-copy" onClick={copy} aria-label={name} title={name} type="button">
-    {result ? <span role="status">{result}</span> : <><Copy size={14}/>{!compact && name}</>}
+  return <button className="kp-icon kp-copy" onClick={copy} aria-label={props.name} title={result || props.name} type="button">
+    {result === "已复制" ? <Check size={16} className="kp-copied"/> :
+      result ? <CircleAlert size={16} className="kp-failed"/> : <Copy size={15}/>}
+    <span className="kp-sr" role="status">{result}</span>
   </button>;
 }
 
-function Row({ icon, label, note, onClick, end }: {
-  icon: ReactNode; label: string; note: string; onClick: () => void; end: string;
+function SecretRow({ revision, suffix }: { revision: string; suffix: string }) {
+  const [visible, setVisible] = useState(false);
+  const [secret, setSecret] = useState("");
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    if (!visible) return;
+    let active = true;
+    function hide() {
+      active = false;
+      setVisible(false);
+      setSecret("");
+    }
+    window.addEventListener("blur", hide);
+    document.addEventListener("visibilitychange", hide);
+    readSecret(revision).then(value => {
+      if (active) setSecret(value);
+    }, () => {
+      if (active) {
+        setFailed(true);
+        hide();
+      }
+    });
+    return () => {
+      active = false;
+      window.removeEventListener("blur", hide);
+      document.removeEventListener("visibilitychange", hide);
+    };
+  }, [revision, visible]);
+  const action = visible ? "隐藏密钥" : "显示密钥";
+  return <div className="kp-access-row">
+    <KeyRound size={17}/>
+    {failed ? <span className="kp-failed" role="alert">密钥读取失败</span> :
+      <code aria-label="API 密钥" data-masked={!secret}>{secret || "kp_••••••••••••" + suffix}</code>}
+    <button className="kp-icon" type="button" aria-label={action} title={action} onClick={() => {
+      setFailed(false);
+      setSecret("");
+      setVisible(!visible);
+    }}>{visible ? <EyeOff size={16}/> : <Eye size={16}/>}</button>
+    <CopyAction name="复制密钥" revision={revision}/>
+  </div>;
+}
+
+function AccessFields({ data, path = "" }: { data: Snapshot; path?: string }) {
+  if (!data.service) return null;
+  const url = data.service.url + path;
+  return <div className="kp-access">
+    <div className="kp-access-row">
+      <Link2 size={17}/><code>{url}</code><CopyAction name="复制地址" value={url}/>
+    </div>
+    <SecretRow key={data.revision} revision={data.revision} suffix={data.service.key_suffix}/>
+  </div>;
+}
+
+function Row({ icon, label, onClick }: {
+  icon: ReactNode; label: string; onClick: () => void;
 }) {
   return <button className="kp-row" onClick={onClick}>
-    <span className="kp-symbol">{icon}</span>
-    <span className="kp-info"><strong>{label}</strong><small>{note}</small></span>
-    <span className="kp-end">{end}</span><ChevronRight size={16}/>
+    <span className="kp-symbol">{icon}</span><strong className="kp-info">{label}</strong><ChevronRight size={16}/>
   </button>;
 }
 
@@ -58,7 +111,7 @@ function Connection({ data, messages, model, onModel, onCheck, checking }: {
   onCheck: () => void; checking: boolean;
 }) {
   const s = data.service;
-  if (!s) return <p className="kp-note">请先返回首页启动代理。</p>;
+  if (!s) return null;
   const path = messages ? "/v1/messages" : "/v1/responses";
   const body = messages ? { model, max_tokens: 256, messages: [{ role: "user", content: "Hello" }], stream: true }
     : { model, input: "Hello", store: false, stream: true };
@@ -67,19 +120,13 @@ function Connection({ data, messages, model, onModel, onCheck, checking }: {
     "-H 'Content-Type: application/json'", ...(messages ? ["-H 'anthropic-version: 2023-06-01'"] : []),
     "-d '" + quoted + "'"].join(" " + String.fromCharCode(92, 10) + "  ");
   return <>
-    <div className="kp-field">
-      <code>{s.url + path}</code><CopyAction name="复制" value={s.url+path}/>
-    </div>
-    <div className="kp-line"><span>本地 API 密钥</span><CopyAction secret={data.revision} name="复制密钥"/></div>
+    <AccessFields data={data} path={path}/>
     <ModelChoice data={data} value={model} change={onModel}/>
     <div className="kp-line">
-      <span>本机鉴权 {data.checked_ms == null ? "待验证" : "通过 · "+ data.checked_ms +" ms"}</span>
-      <button className="kp-link" disabled={checking} onClick={onCheck}><RefreshCw size={14} className={checking ? "spin" : ""}/>重新检测</button>
+      <button className="kp-link" disabled={checking} onClick={onCheck}><RefreshCw size={14} className={checking ? "spin" : ""}/>检测鉴权</button>
+      {data.checked_ms != null && <span>{data.checked_ms} ms</span>}
     </div>
-    <p className="kp-note">密钥在代理停止后失效。先将它设为终端环境变量 KICOOPER_API_KEY，再运行示例。请求会消耗 Kiro 额度。</p>
-    <div className="kp-between"><b>单轮文本示例</b><CopyAction name="复制示例" value={request}/></div>
-    <pre className="kp-code">{request}</pre>
-    <p className="kp-note">{messages ? "Claude Code" : "Codex CLI"} 的完整工具流程尚未支持。{messages && "max_tokens 用于格式校验，CLI 不保证按此截断。"}</p>
+    <div className="kp-field"><pre className="kp-code">{request}</pre><CopyAction name="复制示例" value={request}/></div>
   </>;
 }
 
@@ -106,7 +153,7 @@ function ModelList({ ids, current, selected, select }: {
           onChange={() => select(id)} aria-label={follow ? "跟随 CLI" : id}/>
         {follow ? <><strong>跟随 CLI</strong>{current && <small>{current}</small>}</> : <code>{id}</code>}
       </label>
-      <CopyAction name={"复制模型 ID " + id} value={id} compact/>
+      <CopyAction name={"复制模型 ID " + id} value={id}/>
     </div>;
   }
 
@@ -127,16 +174,12 @@ function ModelList({ ids, current, selected, select }: {
       }}><X size={15}/></button>}
     </div>}
     {!needle && option(followCli)}
-    {ids.length ? <>
-      <div className="kp-model-count" role="status">
-        {needle ? "匹配 " + matches.length + " / " + ids.length : "可用模型 · " + ids.length}
-      </div>
+    {ids.length > 0 && <>
       <ul aria-label="可用模型">
         {matches.map(id => <li key={id}>{option(id)}</li>)}
       </ul>
-      {!matches.length && <p className="kp-note">没有匹配的模型，请尝试其他关键词。</p>}
-    </> : <p className="kp-note">Kiro CLI 未返回可选模型，当前使用 CLI 默认模型。</p>}
-    <p className="kp-note">选择用于本次运行的单轮对话和接入示例。</p>
+      {!matches.length && <p className="kp-empty" role="status">没有匹配的模型</p>}
+    </>}
   </section>;
 }
 
@@ -159,7 +202,7 @@ function Chat({data,model,onModel}:{data: Snapshot; model:string;onModel:(model:
       <ModelChoice data={data} value={model} change={onModel}/>
       <textarea aria-label="发送给 Kiro 的消息" autoFocus rows={4} value={text} placeholder="输入一条文本消息"
         onChange={e=>setText(e.target.value)} maxLength={16000}/>
-      <div className="kp-between"><small>{demo ? "模拟对话，不会发送到 Kiro" : "将发送到 Kiro，可能消耗额度"}</small>
+      <div className="kp-send">
         <button className="kp-button primary" type="submit" disabled={!text.trim() || waiting}>
           {waiting ? <LoaderCircle size={16} className="spin"/> : <ArrowUp size={16}/>}{waiting ? "等待回复" : "发送"}
         </button></div>
@@ -167,28 +210,26 @@ function Chat({data,model,onModel}:{data: Snapshot; model:string;onModel:(model:
     <div aria-live="polite">{reply && <><div className="kp-between"><b>Kiro</b><CopyAction name="复制回复" value={reply}/></div>
       <div className="kp-reply">{reply}</div></>}
       {error && <p className="kp-warning" role="alert">{error}</p>}</div>
-    <p className="kp-note">每次发送开启独立会话。离开页面将清除显示内容，已发送的请求仍可能完成。停止代理可中断请求。</p>
   </form>;
 }
 
 function Events({data}:{data:Snapshot}) {
   const s=data.service;
-  if(!s) return <p className="kp-note">启动代理后会显示本次运行中的请求记录。</p>;
+  if(!s) return null;
   const credits=s.recent.flatMap(row=>row.credits == null?[]:[row.credits]);
   return <>
     <div className="kp-totals">
       {([["完成", s.completed], ["失败", s.failed], ["中断",s.cancelled], ["进行中",s.active]] as const).map(([name,value]) =>
         <div key={name}><small>{name}</small><strong>{value}</strong></div>)}
     </div>
-    <div className="kp-between"><b>最近 {s.recent.length} 笔</b><small>已报告额度 {credits.length ?
-      credits.reduce((a,b)=>a+b,0).toLocaleString("zh-CN",{maximumFractionDigits:6}) : "—"}</small></div>
-    {s.recent.length===0 && <p className="kp-note">暂无请求。接入检测不会触发推理。</p>}
+    {credits.length > 0 && <div className="kp-line">已报告额度<strong>
+      {credits.reduce((a,b)=>a+b,0).toLocaleString("zh-CN",{maximumFractionDigits:6})}</strong></div>}
+    {s.recent.length===0 && <p className="kp-empty">暂无请求</p>}
     {s.recent.map((row,i)=><div className="kp-line" key={row.at+"-"+i}>
       <span className="kp-info"><strong>{row.protocol} · {row.model}</strong>
         <small>{new Date(row.at).toLocaleTimeString("zh-CN",{hour12:false})} · {row.duration_ms} ms</small></span>
       <span className={row.outcome==="failed"?"kp-failed":""}>{reasons[row.reason??""]??outcomes[row.outcome]}</span>
     </div>)}
-    <p className="kp-note">代理仅在内存中保留最近 30 笔请求的元数据，不记录正文。Kiro CLI 自身的会话记录由 CLI 管理。</p>
   </>;
 }
 
@@ -252,25 +293,24 @@ export function ProxyPanel() {
   const identity=data?.identity;
   const connected=!!service;
   const canStart=data?.state==="ready"||data?.state==="changed";
+  const toggleLabel=connected?"停止代理":"启动代理";
   const blocked=!!data&&!canStart&&!connected;
   const title=pending==="start"?"正在建立会话":pending==="stop"?"正在停止代理":data?labels[data.state]:"正在检查 Kiro CLI";
-  const last=service?.recent[0];
   const disabled=!!pending;
-  const recent=service?.active ? service.active+" 笔请求进行中" : last ?
-    last.protocol+" · "+outcomes[last.outcome]+" · "+last.duration_ms+" ms" :
-    connected?"本机鉴权通过 · 等待请求":"最近活动";
   function nav(page:View){setView(page);setError("");}
-  const rescan=<button className="kp-link" onClick={()=>void execute("scan")} disabled={disabled}>
-    <RefreshCw size={14} className={pending==="scan"?"spin":""}/>重新检测</button>;
+  const rescan=<button className="kp-icon" aria-label="重新检测" title="重新检测" onClick={()=>void execute("scan")} disabled={disabled}>
+    <RefreshCw size={16} className={pending==="scan"?"spin":""}/></button>;
 
   return <div className="kp-stage" data-demo={demo}>
     <main className="kp-panel" aria-label="Kicooper">
       <header>
         {view==="home"?<img className="kp-logo" src={brand} alt="" draggable={false}/>:
           <button className="kp-icon" aria-label="返回主页" onClick={()=>nav("home")}><ArrowLeft size={18}/></button>}
-        <h1>{titles[view]}</h1>{demo&&<small>模拟预览</small>}
+        <h1>{titles[view]}</h1>
         <div className="kp-actions">
-          {view!=="settings"&&<button className="kp-icon" aria-label="偏好设置" onClick={()=>nav("settings")}><Settings2 size={18}/></button>}
+          {view==="home" && (connected ?
+            <button className="kp-icon" aria-label="最近活动" title="最近活动" onClick={()=>nav("activity")}><Activity size={18}/></button> : rescan)}
+          {view!=="settings"&&<button className="kp-icon" aria-label="偏好设置" title="偏好设置" onClick={()=>nav("settings")}><Settings2 size={18}/></button>}
           {!demo&&<button className="kp-icon" aria-label="收起窗口" onClick={()=>void invoke("hide_proxy")}><Minus size={17}/></button>}
         </div>
       </header>
@@ -281,38 +321,25 @@ export function ProxyPanel() {
             <div className="kp-state">
               {pending==="start"||pending==="stop"||!data ? <LoaderCircle className="spin" size={19}/> : <i/>}
               <h2 aria-live="polite">{title}</h2>
-              <button className="kp-switch" role="switch" aria-checked={connected} aria-label={connected?"停止代理":"启动代理"}
-                disabled={disabled||!data||blocked||!valid||data.state==="changed"}
-                onClick={()=>void execute(connected?"stop":"start")}><span/></button>
+              {(connected || data?.state==="ready") && <button className="kp-switch" role="switch" aria-checked={connected}
+                aria-label={toggleLabel} title={toggleLabel} disabled={disabled || (!connected && !valid)}
+                onClick={()=>void execute(connected?"stop":"start")}><span/></button>}
             </div>
-            <div className="kp-address">
-              <code>{service?.url.replace("http://","") || "127.0.0.1:"+port}</code>
-              <span>{connected?"只允许本机访问":blocked?"等待登录":"尚未监听"}</span>
-            </div>
-            <button className="kp-account" onClick={()=>nav("identity")}>
-              <SquareTerminal size={23}/>
-              <span className="kp-info"><strong>{identity?.email || identity?.provider || "Kiro CLI"}</strong>
-              <small>{identity ? (identity.email?identity.provider+" · ":"")+(connected?"ACP 会话已验证":"使用 CLI 登录") : "查看登录方式"}</small></span>
-              <ChevronRight size={16}/>
-            </button>
+            {data && connected && pending!=="stop" && <AccessFields data={data}/>}
           </div>
-          {data?.state==="changed" ? <>
-            <p className="kp-note">上次会话已结束。确认后将为当前账户生成新的本机密钥。</p>
-            <button className="kp-button primary wide" disabled={disabled||!valid} onClick={()=>void execute("start")}>确认账户并启动</button>
-          </> : blocked||!data ? <>
-            <p className="kp-note">{data?.notice||"在终端完成登录后，代理将自动检测当前身份。"}</p>
+          {identity && <Row icon={<UserRound size={17}/>} label={identity.email || identity.provider} onClick={()=>nav("identity")}/>}
+          {blocked && <>
+            {data.notice && data.state!=="signed_out" && <p className="kp-failed" role="alert">{data.notice}</p>}
+            {data.state!=="missing" &&
             <div className="kp-field"><code>kiro-cli login</code><CopyAction name="复制命令" value="kiro-cli login"/></div>
-            {rescan}
-          </> : !connected ? <>
-            <h3>使用当前登录</h3>
-            <p className="kp-note">由 Kiro CLI 处理登录。开启后生成临时本地密钥，仅接收已授权的单轮文本请求。</p>
-            <button className="kp-button primary wide" disabled={disabled||!valid} onClick={()=>void execute("start")}>
-              <Power size={16}/>{pending==="start"?"正在连接 Kiro CLI…":"开启本机代理"}</button>
-            {!valid&&<p className="kp-failed">请先在偏好设置中填写有效端口。</p>}
-          </> : <>
-            <div className="kp-between"><b>客户端接入</b><small>单轮文本 · 支持流式</small></div>
-            <Row icon={<Terminal size={18}/>} label="Responses" note="OpenAI 格式" end="/v1/responses" onClick={()=>nav("responses")}/>
-            <Row icon={<Sun size={18}/>} label="Messages" note="Anthropic 格式" end="/v1/messages" onClick={()=>nav("messages")}/>
+            }
+          </>}
+          {data?.state==="changed" && <button className="kp-button primary wide" disabled={disabled||!valid} onClick={()=>void execute("start")}>
+            <Power size={16}/>确认账户并启动</button>}
+          {canStart && !valid && <p className="kp-failed">请先在偏好设置中填写有效端口。</p>}
+          {connected && <>
+            <Row icon={<Terminal size={18}/>} label="Responses" onClick={()=>nav("responses")}/>
+            <Row icon={<Sun size={18}/>} label="Messages" onClick={()=>nav("messages")}/>
             <div className="kp-shortcuts">
               <button onClick={()=>nav("test")}><TextCursorInput size={16}/>单轮对话</button>
               <button onClick={()=>nav("models")} title={model === followCli ? "跟随 CLI" : model}>
@@ -328,11 +355,7 @@ export function ProxyPanel() {
           {identity?.email&&<div className="kp-line">当前账户<strong>{identity.email}</strong></div>}
           <div className="kp-line">账户检测{rescan}</div>
           <div className="kp-field"><code>kiro-cli login</code><CopyAction name="复制命令" value="kiro-cli login"/></div>
-          <p className="kp-note">在终端登录或切换账户。检测到身份变化后，旧密钥会失效，请返回首页确认。</p>
-          {data&&service&&<>
-            <div className="kp-line">命令沙盒<strong>{service.sandbox?"已请求开启":"CLI 未声明支持"}</strong></div>
-            <p className="kp-note">代理拒绝工具与权限请求，Kiro 自身仍是具备内置工具的 Agent。仅向可信本机应用提供密钥。</p>
-          </>}
+          {service&&<div className="kp-line">命令沙盒<strong>{service.sandbox?"已请求开启":"CLI 未声明支持"}</strong></div>}
         </>}
         {view==="settings"&&<>
           <label className="kp-line">本机端口<input type="number" aria-label="本机端口" min={1024} max={65535} value={port}
@@ -341,7 +364,6 @@ export function ProxyPanel() {
           {!valid&&<p className="kp-failed">端口范围为 1024 至 65535</p>}
           <label className="kp-line">打开应用时自动开启代理<input type="checkbox" checked={auto}
             onChange={e=>{setAuto(e.target.checked);localStorage.setItem("kp.auto",e.target.checked?"on":"off");}}/></label>
-          <p className="kp-note">开启时使用当前 CLI 身份。仅监听 127.0.0.1，停止后密钥即失效。两次运行间只保留偏好设置。</p>
           {!demo&&<button className="kp-link" onClick={()=>void invoke("quit_proxy")}><Power size={15}/>退出 Kicooper</button>}
         </>}
         {data&&(view==="responses"||view==="messages")&&<Connection data={data} messages={view==="messages"} model={model} onModel={setModel}
@@ -349,11 +371,6 @@ export function ProxyPanel() {
         {data&&view==="activity"&&<Events data={data}/>}
         {data&&service&&view==="test"&&<Chat key={data.revision} data={data} model={model} onModel={setModel}/>}
       </div>
-      {view==="home"&&<footer>
-        <button onClick={()=>nav("activity")}>{last?.outcome==="failed"?<CircleAlert size={15}/>:connected?<Activity size={15}/>:<History size={15}/>}
-          <span>{recent}</span><ChevronRight size={14}/></button>
-        {canStart&&rescan}
-      </footer>}
     </main>
   </div>;
 }

@@ -156,6 +156,8 @@ impl Proxy {
         let stats = s.stats.lock().unwrap();
         json!({
             "url":format!("http://{}", self.addr), "model":s.default_model,
+            // Only the suffix is sent with periodic status updates.
+            "key_suffix": &s.key[s.key.len() - 4..],
             "models":s.models, "sandbox":s.sandbox, "active":2-s.permits.available_permits(),
             "completed":stats.completed,"failed":stats.failed,"cancelled":stats.cancelled,
             "recent":stats.recent

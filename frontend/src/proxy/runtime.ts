@@ -7,7 +7,7 @@ export type Activity = {
   credits?: number | null;
 };
 type Running = {
-  url: string; model: string | null; models: string[]; sandbox: boolean;
+  url: string; key_suffix: string; model: string | null; models: string[]; sandbox: boolean;
   active: number; completed: number; failed: number; cancelled: number; recent: Activity[];
 };
 export type Snapshot = {
@@ -19,8 +19,10 @@ export type Command = "scan" | "status" | "start" | "stop" | "check";
 const models = ["kiro-default", "auto", "claude-sonnet-4.5", "claude-haiku-4.5"];
 const params = new URLSearchParams(location.search);
 const account = { email: "dev@example.com", provider: "Google" };
+let demoKey: string | null = null;
 function sample(port: number): Running {
-  return { url: "http://127.0.0.1:" + port, model: "auto", models, sandbox: true,
+  demoKey = "kp_" + crypto.randomUUID().replaceAll("-", "");
+  return { url: "http://127.0.0.1:" + port, key_suffix: demoKey.slice(-4), model: "auto", models, sandbox: true,
     completed: 2, failed: 0, cancelled: 0, active: 0, recent: [
       { outcome: "completed", model: "auto", protocol: "Responses", duration_ms: 1755, at: Date.now()-23000 },
       { outcome: "completed", model: "auto", protocol: "Messages", duration_ms: 2145, at: Date.now()-94000 },
@@ -29,6 +31,7 @@ function sample(port: number): Running {
 function initial(): Snapshot {
   const mode = params.get("cli");
   const base: Snapshot = { state: "ready", identity: account, service: null, checked_ms: null, revision: "demo" };
+  if (!demo) return base;
   if (mode === "ready" || mode === "changed") return { ...base, state: mode };
   if (mode === "signed_out" || mode === "missing") return { ...base, state: mode, identity: null };
   const service = sample(8337);
@@ -50,6 +53,7 @@ export async function command(action: Command, port?: number, revision?: string)
     simulated = { ...simulated, service: { ...sample(port ?? 8337), recent: [], completed: 0 },
       state: "running", checked_ms: 2, revision: crypto.randomUUID() };
   } else if (action === "stop") {
+    demoKey = null;
     simulated = { ...simulated, service: null, state: "ready", checked_ms: null, revision: crypto.randomUUID() };
   } else if (action === "check") {
     await new Promise(resolve => setTimeout(resolve, 300));
@@ -67,13 +71,17 @@ export async function sendText(text: string, model: string, revision: string): P
   return "这是模拟回复。浏览器预览没有向 Kiro 发送内容。";
 }
 
-// Keep the clipboard write within the original WebKit user gesture. The
-// one-time snapshot in the UI never holds a local or upstream credential.
+export async function readSecret(revision: string): Promise<string> {
+  if (!demo) return invoke("proxy_secret", { revision });
+  if (!demoKey || simulated.revision !== revision) throw new Error("当前接入密钥已失效");
+  return demoKey;
+}
+
+// Keep the clipboard write within the original WebKit user gesture.
 export async function copySecret(revision: string) {
-  const secret = demo ? Promise.resolve("demo-local-only") : invoke<string>("proxy_secret", { revision });
   if (typeof ClipboardItem !== "undefined" && navigator.clipboard?.write) {
     await navigator.clipboard.write([new ClipboardItem({
-      "text/plain": secret.then(text => new Blob([text], { type: "text/plain" })),
+      "text/plain": readSecret(revision).then(text => new Blob([text], { type: "text/plain" })),
     })]);
-  } else await navigator.clipboard.writeText(await secret);
+  } else await navigator.clipboard.writeText(await readSecret(revision));
 }
