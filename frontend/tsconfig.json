@@ -8,6 +8,8 @@
     "types": ["vite/client"],
     "strict": true,
     "skipLibCheck": true,
+    "incremental": true,
+    "tsBuildInfoFile": "./node_modules/.cache/kicooper.tsbuildinfo",
     "noEmit": true
   },
   "include": ["src"]
