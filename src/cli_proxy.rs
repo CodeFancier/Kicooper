@@ -1,5 +1,7 @@
 //! Loopback adapter for the Kiro CLI agent. Each prompt gets a fresh ACP
 //! session. Nothing from one caller's chat is reused for another caller.
+mod discovery;
+
 use crate::{
     Checked,
     acp::{self, Event, Session},
@@ -38,6 +40,7 @@ const CHANGED: &str = "Kiro CLI 登录已变化，请确认账户后重新启动
 const MESSAGES_PATH: &str = "/v1/messages";
 const RESPONSES_PATH: &str = "/v1/responses";
 const MODELS_PATH: &str = "/v1/models";
+const USAGE_PATH: &str = "/v1/usage";
 const ANTHROPIC_VERSION: &str = "2023-06-01";
 // CC Switch fetches custom icons over public HTTPS and limits them to 256 KiB.
 const CC_SWITCH_ICON_URL: &str = "https://raw.githubusercontent.com/CodeFancier/Kicooper/main/frontend/src/assets/kicooper-logo-transparent.png";
@@ -170,8 +173,10 @@ impl Proxy {
         });
         drop(session);
         let routes = Router::new()
+            .route("/llms.txt", get(discovery::llms))
+            .route("/.well-known/agent.json", get(discovery::agent))
             .route(MODELS_PATH, get(list))
-            .route("/v1/usage", get(usage))
+            .route(USAGE_PATH, get(usage))
             .route("/v1/usage/{endpoint}", get(endpoint_usage))
             .route(MESSAGES_PATH, post(messages))
             .route(RESPONSES_PATH, post(responses))

@@ -117,6 +117,66 @@ fn turn(path: &str, stream: bool) -> Value {
 }
 
 #[tokio::test]
+async fn discovery_is_authenticated_and_does_not_open_a_cli_session() {
+    let fixture = Fixture::start().await;
+    let key = fixture.proxy.local_key();
+    let get = |path: &str| {
+        fixture
+            .client
+            .get(format!("http://{}{path}", fixture.proxy.addr))
+    };
+    let sessions = fixture.calls("sessions");
+    let before = fixture.proxy.snapshot();
+    for path in ["/llms.txt", "/.well-known/agent.json"] {
+        for request in [
+            get(path),
+            get(path).bearer_auth("invalid"),
+            get(path)
+                .bearer_auth(key)
+                .header("Origin", "https://example.org"),
+        ] {
+            assert_eq!(request.send().await.unwrap().status(), 401);
+        }
+    }
+    let plain = get("/llms.txt").bearer_auth(key).send().await.unwrap();
+    assert_eq!(plain.status(), 200);
+    assert_eq!(plain.headers()["content-type"], "text/plain; charset=utf-8");
+    let text = plain.text().await.unwrap();
+    let response = get("/.well-known/agent.json")
+        .header("x-api-key", key)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    assert_eq!(response.headers()["content-type"], "application/json");
+    let info: Value = response.json().await.unwrap();
+    assert_eq!(info["name"], "Kicooper");
+    assert_eq!(info["capabilities"]["streaming"], true);
+    assert_eq!(info["capabilities"]["multi_turn"], true);
+    assert_eq!(info["capabilities"]["server_side_history"], false);
+    assert_eq!(info["capabilities"]["system_prompts"], true);
+    assert_eq!(info["capabilities"]["client_tools"], false);
+    for (method, path) in [
+        ("GET", "/v1/models"),
+        ("GET", "/v1/usage"),
+        ("GET", "/v1/usage/messages"),
+        ("GET", "/v1/usage/responses"),
+        ("POST", "/v1/messages"),
+        ("POST", "/v1/responses"),
+    ] {
+        assert!(text.contains(&format!("{method} {path}")));
+        assert_eq!(info["endpoints"][path]["method"], method);
+    }
+    for doc in [text, info.to_string()] {
+        assert!(doc.contains("anthropic-version") && doc.contains("2023-06-01"));
+        assert!(!doc.contains(key) && !doc.contains("first@example.org"));
+    }
+    assert_eq!(fixture.calls("sessions"), sessions);
+    assert_eq!(fixture.proxy.snapshot(), before);
+    fixture.stop().await;
+}
+
+#[tokio::test]
 async fn authenticates_and_serves_json_and_sse_through_fresh_cli_sessions() {
     let fixture = Fixture::start().await;
     let models = || fixture.client.get(fixture.url("models"));
