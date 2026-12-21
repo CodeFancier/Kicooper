@@ -3,7 +3,7 @@
 use kicooper::{cli_identity, cli_proxy::Proxy};
 use reqwest::{Client, RequestBuilder};
 use serde_json::{Value, json};
-use std::{fs, os::unix::fs::PermissionsExt, time::Duration};
+use std::{fs, net::SocketAddr, os::unix::fs::PermissionsExt, time::Duration};
 use tempfile::TempDir;
 use tokio::net::TcpStream;
 
@@ -82,16 +82,20 @@ impl Fixture {
     async fn stop(self) {
         let addr = self.proxy.addr;
         self.proxy.stop().await;
-        // A parallel fixture can still have a fork in progress until exec
-        // closes inherited sockets. Bound the time allowed for port release.
-        tokio::time::timeout(Duration::from_secs(1), async {
-            while TcpStream::connect(addr).await.is_ok() {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .expect("proxy port remained open after stop");
+        wait_for_port_release(addr).await;
     }
+}
+
+async fn wait_for_port_release(addr: SocketAddr) {
+    // A parallel fixture can still have a fork in progress until exec
+    // closes inherited sockets. Bound the time allowed for port release.
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while TcpStream::connect(addr).await.is_ok() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("proxy port remained open after stop");
 }
 
 fn turn(path: &str, stream: bool) -> Value {
@@ -382,6 +386,7 @@ async fn restarting_on_the_same_port_invalidates_the_previous_key() {
     let addr = fixture.proxy.addr;
     let key = fixture.proxy.local_key().to_owned();
     fixture.proxy.stop().await;
+    wait_for_port_release(addr).await;
     let proxy = Proxy::start(binary, identity, addr.port()).await.unwrap();
     assert_eq!(proxy.addr, addr);
     let models = || fixture.client.get(format!("http://{addr}/v1/models"));

@@ -55,7 +55,7 @@ Install the native [Windows Kiro CLI](https://kiro.dev/docs/getting-started/inst
 Open PowerShell:
 
 ```powershell
-git clone --branch work --single-branch https://github.com/CodeFancier/Kicooper.git
+git clone --branch main --single-branch https://github.com/CodeFancier/Kicooper.git
 Set-Location .\Kicooper\frontend
 npm.cmd ci
 npm.cmd run tauri -- build --no-bundle
@@ -67,7 +67,7 @@ Start-Process -FilePath .\src-tauri\target\release\kicooper-desktop.exe
 Install Xcode command-line tools with `xcode-select --install`. Then open Terminal:
 
 ```sh
-git clone --branch work --single-branch https://github.com/CodeFancier/Kicooper.git
+git clone --branch main --single-branch https://github.com/CodeFancier/Kicooper.git
 cd Kicooper/frontend
 npm ci
 APPLE_SIGNING_IDENTITY=- npm run tauri -- build --bundles app
@@ -76,7 +76,9 @@ open src-tauri/target/release/bundle/macos/Kicooper.app
 
 The macOS build uses [ad-hoc signing](https://v2.tauri.app/distribute/sign/macos/#ad-hoc-signing); no Apple Developer account is required for local use.
 
-If you already have the `work` checkout, run the build commands from its `frontend` directory. Launch the generated application directly on subsequent runs.
+Launch the generated application directly on subsequent runs. For development, run `npm run tauri -- dev` from `frontend` after installing dependencies.
+
+Keep `frontend/dist` and `frontend/src-tauri/target` between builds. The frontend build preserves timestamps on identical assets so Cargo can reuse the desktop executable. Keep the empty `frontend/src-tauri/capabilities` directory as well. Tauri watches it for changes and a missing directory triggers a rebuild.
 
 ## Usage
 
@@ -102,7 +104,7 @@ Both generation endpoints support JSON and SSE. Currently, each request creates 
 
 - **Kiro CLI not found:** check `Get-Command kiro-cli.exe` on Windows or `command -v kiro-cli` on macOS. Restart Kicooper after updating PATH.
 - **Windows build cannot find `link.exe`:** check C++ Build Tools, Windows SDK, and Rust MSVC, then reopen PowerShell.
-- **Web preview only:** `npm run dev` is for frontend preview; use the desktop build above. If `frontend` is missing, check that you are on the `work` branch.
+- **Web preview only** — `npm run dev` opens a frontend preview. Use `npm run tauri -- dev` to run the desktop app during development.
 - **Account or port issues:** recheck the CLI account in Kicooper, or choose an available port in Preferences.
 
 ## License
