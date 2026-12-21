@@ -2,7 +2,7 @@ name: Desktop build
 
 on:
   push:
-    branches: [main, ci/desktop-build]
+    branches: [main]
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -49,6 +49,14 @@ jobs:
           rustup default stable
           rustc --version
           cargo --version
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ matrix.platform }}
+          workspaces: |
+            .
+            frontend/src-tauri
 
       - name: Test Rust library and CLI
         run: cargo test --locked
