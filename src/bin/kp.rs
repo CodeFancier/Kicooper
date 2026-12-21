@@ -275,7 +275,7 @@ async fn run() -> Result<()> {
             .map_err(|_| WRITE_ERROR)?;
             writeln!(
                 out,
-                "代理仅支持单轮文本，与 Codex 和 Claude Code 的工具调用不兼容。"
+                "代理支持文本对话，不支持 Codex 和 Claude Code 的工具调用。"
             )
             .map_err(|_| WRITE_ERROR)
         }

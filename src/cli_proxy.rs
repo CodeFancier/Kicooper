@@ -11,11 +11,12 @@ use axum::{
     Json, Router,
     body::{Body, Bytes},
     extract::{DefaultBodyLimit, FromRequest, Request, State},
-    http::{StatusCode, header},
+    http::{HeaderMap, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use futures_util::StreamExt;
 use serde_json::{Value, json};
 use std::{
@@ -227,12 +228,14 @@ impl Proxy {
             ("endpoint", endpoint.as_str()),
             ("apiFormat", format),
             ("apiKey", self.local_key()),
-            ("model", model),
         ]);
         if app == "claude" {
-            for alias in ["haikuModel", "sonnetModel", "opusModel", "fableModel"] {
-                params.append_pair(alias, model);
-            }
+            // Let /model discover the proxy catalog without overriding Claude's tiers.
+            let config = json!({"env":{"CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY":"1"}});
+            params.append_pair("config", &STANDARD.encode(config.to_string()));
+        }
+        if app == "codex" || model != DEFAULT_MODEL {
+            params.append_pair("model", model);
         }
         drop(params);
         Ok(url)
@@ -327,13 +330,19 @@ async fn endpoint_usage(
     Json(counts.snapshot()).into_response()
 }
 
-async fn list(State(s): State<Shared>) -> Json<Value> {
+async fn list(State(s): State<Shared>, headers: HeaderMap) -> Json<Value> {
+    let discovery = headers.contains_key("anthropic-version");
     let data: Vec<_> = s
         .models
         .iter()
         .map(|id| {
+            let wire_id = if discovery {
+                crate::models::discovery_id(id)
+            } else {
+                id.as_str().into()
+            };
             json!({
-                "id":id,"type":"model","display_name":id,"object":"model","created":0,
+                "id":wire_id,"type":"model","display_name":id,"object":"model","created":0,
                 "created_at":"1970-01-01T00:00:00Z","owned_by":"kiro-cli"
             })
         })
@@ -349,12 +358,11 @@ async fn messages(State(s): State<Shared>, req: Request) -> Response {
         .headers()
         .get("anthropic-version")
         .is_some_and(|v| v == ANTHROPIC_VERSION)
-        || req.headers().contains_key("anthropic-beta")
     {
         return error_response(
             Protocol::Messages,
             StatusCode::BAD_REQUEST,
-            &format!("expected anthropic-version {ANTHROPIC_VERSION} without beta features"),
+            &format!("expected anthropic-version {ANTHROPIC_VERSION}"),
         );
     }
     generate(s, Protocol::Messages, req).await
@@ -450,10 +458,14 @@ async fn generate(s: Shared, p: Protocol, req: Request) -> Response {
         Ok(Err(e)) => return error_response(p, e.status(), "expected a JSON request under 1 MiB"),
         Err(_) => return error_response(p, StatusCode::REQUEST_TIMEOUT, "request body timeout"),
     };
-    let model = body["model"].as_str().unwrap_or_default();
-    if !s.models.iter().any(|m| m == model) {
-        return error_response(p, StatusCode::BAD_REQUEST, "unknown CLI model");
-    }
+    let requested = body["model"].as_str().unwrap_or_default();
+    let Some(model) = crate::models::resolve(&s.models, p, requested) else {
+        return error_response(
+            p,
+            StatusCode::BAD_REQUEST,
+            "unknown CLI model, choose an ID from GET /v1/models",
+        );
+    };
     let stream = match validate(p, &body) {
         Ok(v) => v,
         Err(e) => return error_response(p, StatusCode::BAD_REQUEST, &e),
@@ -480,6 +492,10 @@ async fn generate(s: Shared, p: Protocol, req: Request) -> Response {
             return error_response(p, StatusCode::BAD_GATEWAY, e);
         }
     };
+    if model == DEFAULT_MODEL && requested != DEFAULT_MODEL {
+        // Report the actual CLI selection when a built-in Claude name fell back.
+        turn.output.model = session.model().unwrap_or(DEFAULT_MODEL).to_owned();
+    }
     if model != DEFAULT_MODEL
         && session.model() != Some(model)
         && let Err(e) = session.select_model(model).await
