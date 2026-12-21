@@ -2,6 +2,7 @@
 mod acp;
 pub mod cli_identity;
 pub mod cli_proxy;
+mod models;
 mod output;
 mod request;
 

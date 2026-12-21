@@ -18,7 +18,7 @@ const labels = { running: "本机代理已就绪", ready: "本机代理未启动
 const outcomes = { completed: "完成", failed: "失败", cancelled: "中断" };
 const reasons: Record<string, string> = {
   connection: "无法建立会话", identity: "登录状态变化", model: "模型不可用", protocol: "回复格式异常",
-  timeout: "响应超时", unsupported_input: "仅支持单轮文本", interrupted: "连接中断",
+  timeout: "响应超时", unsupported_input: "仅支持文本对话", interrupted: "连接中断",
   upstream_auth: "请重新登录", tool_denied: "已拦截工具调用",
 };
 
@@ -130,10 +130,12 @@ function Connection({ data, messages, model, onModel, onCheck, checking }: {
   </>;
 }
 
-function ModelChoice({ data, value, change }: {data: Snapshot; value: string; change: (model: string) => void}) {
+function ModelChoice({ data, value, change, defaultLabel }: {
+  data: Snapshot; value: string; change: (model: string) => void; defaultLabel?: string;
+}) {
+  const label = defaultLabel ?? ("跟随 CLI" + (data.service?.model ? " · " + data.service.model : ""));
   return <label className="kp-line">模型<select aria-label="选择模型" value={value} onChange={e => change(e.target.value)}>
-    {data.service?.models.map(id => <option value={id} key={id}>{id === followCli ?
-      "跟随 CLI" + (data.service?.model ? " · " + data.service.model : "") : id}</option>)}
+    {data.service?.models.map(id => <option value={id} key={id}>{id === followCli ? label : id}</option>)}
   </select></label>;
 }
 
@@ -187,6 +189,8 @@ function SwitchImport({ data, model, onModel }: {
   data: Snapshot; model: string; onModel: (model: string) => void;
 }) {
   const [application, setApplication] = useState("claude");
+  const [claudeModel, setClaudeModel] = useState(followCli);
+  const claude = application === "claude";
   const [status, setStatus] = useState<"idle" | "opening" | "sent">("idle");
   const [error, setError] = useState("");
   const service = data.service;
@@ -197,7 +201,7 @@ function SwitchImport({ data, model, onModel }: {
     setStatus("opening");
     setError("");
     try {
-      await invoke("import_cc_switch", { application, model, revision: data.revision });
+      await invoke("import_cc_switch", { application, model: claude ? claudeModel : model, revision: data.revision });
       setStatus("sent");
     } catch (cause) {
       setError(String(cause));
@@ -215,10 +219,13 @@ function SwitchImport({ data, model, onModel }: {
             <span><strong>{name}</strong><small>{api}</small></span>
           </label>)}
       </div>
-      <ModelChoice data={data} value={model} change={onModel}/>
-      <div className="kp-line">接入地址<code>{service.url}{application==="codex" ? "/v1" : ""}</code></div>
+      {claude ? <>
+        <ModelChoice data={data} value={claudeModel} change={setClaudeModel} defaultLabel="在 Claude Code 中选择"/>
+        <small>在 Claude Code 输入 /model 选择 Kiro 提供的模型。内置型号无法匹配时使用 Kiro CLI 默认模型。</small>
+      </> : <ModelChoice data={data} value={model} change={onModel}/>}
+      <div className="kp-line">接入地址<code>{service.url}{claude ? "" : "/v1"}</code></div>
     </fieldset>
-    <small className="kp-import-note">将当前临时密钥和所选模型发送给本机 CC Switch。代理重启后需更新密钥。目前仅支持单轮文本请求。</small>
+    <small className="kp-import-note">将临时密钥发送给本机 CC Switch，代理重启后需更新密钥。支持文本对话，暂不支持工具调用和附件。</small>
     <button className="kp-button primary wide" disabled={busy || demo} onClick={send}>
       {busy ? <LoaderCircle className="spin" size={16}/> : <ExternalLink size={16}/>}
       {busy ? "正在打开" : "导入到 CC Switch"}

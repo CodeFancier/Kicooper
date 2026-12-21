@@ -250,6 +250,9 @@ test("CC Switch imports only the selected application and model on explicit clic
   await page.getByRole("button", { name: "快速接入 CC Switch" }).click();
   assert.ok(await page.getByRole("radio", { name: "Claude Code" }).isChecked());
   await page.getByText("http://127.0.0.1:9100", { exact: true }).waitFor();
+  const model = page.getByRole("combobox", { name: "选择模型" });
+  assert.equal(await model.locator("option:checked").textContent(), "在 Claude Code 中选择");
+  await page.getByText(/输入 \/model/).waitFor();
   assert.deepEqual(await page.evaluate(() => window.imports), []);
   const send = page.getByRole("button", { name: "导入到 CC Switch" });
   await send.click();
@@ -259,8 +262,14 @@ test("CC Switch imports only the selected application and model on explicit clic
   await page.getByRole("combobox").selectOption("fast");
   await send.click();
   await page.getByText("请在 CC Switch 中确认导入").waitFor();
+  await page.getByRole("radio", { name: "Claude Code" }).check();
+  assert.equal(await model.inputValue(), "kiro-default");
+  await model.selectOption("fast");
+  await send.click();
+  await page.getByText("请在 CC Switch 中确认导入").waitFor();
   assert.deepEqual(await page.evaluate(() => window.imports), [
     { application: "claude", model: "kiro-default", revision: "current" },
     { application: "codex", model: "fast", revision: "current" },
+    { application: "claude", model: "fast", revision: "current" },
   ]);
 });
