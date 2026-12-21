@@ -1,0 +1,41 @@
+:root {
+  color-scheme: light dark;
+  --danger: #b53828;
+  --ui: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --mono: "SF Mono", ui-monospace, Menlo, Consolas, monospace;
+  --ease: cubic-bezier(.22,.85,.22,1);
+  -webkit-text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --danger: #ff9789; }
+}
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; border: 0 solid; }
+html, body, #root { width: 100%; height: 100%; background: transparent; }
+body { font: .875rem/1.5 var(--ui); }
+h1, h2, h3 { font: inherit; }
+small { font-size: 80%; }
+ul { list-style: none; }
+code, pre { font-family: var(--mono); font-size: 1em; }
+img, svg { display: block; vertical-align: middle; }
+img { max-width: 100%; height: auto; }
+svg { flex: none; }
+button, select, input, textarea {
+  font: inherit;
+  letter-spacing: inherit;
+  color: inherit;
+  background-color: transparent;
+  border-radius: 0;
+}
+::placeholder { opacity: 1; color: color-mix(in oklab, currentColor 50%, transparent); }
+::-webkit-search-decoration { -webkit-appearance: none; }
+button, select { cursor: pointer; }
+button { user-select: none; -webkit-user-select: none; }
+button, select, input { transition: background-color .16s, color .16s, box-shadow .16s, transform .16s; }
+button:disabled { cursor: default; opacity: .58; }
+button:not(:disabled):active { transform: scale(.96); }
+.spin { animation: turn .75s linear infinite; }
+@keyframes turn { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+}

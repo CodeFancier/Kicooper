@@ -1,0 +1,16 @@
+[package]
+name = "kicooper-desktop"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["macos-private-api", "tray-icon"] }
+reqwest = { version = "0.13", default-features = false, features = ["json"] }
+serde_json = "1"
+kicooper = { path = "../.." }
+tokio = { version = "1", features = ["sync", "time"] }
+uuid = { version = "1", features = ["v4"] }

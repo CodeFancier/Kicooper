@@ -1,0 +1,464 @@
+//! Loopback adapter for the Kiro CLI agent. Each prompt gets a fresh ACP
+//! session. Nothing from one caller's chat is reused for another caller.
+use crate::{
+    Checked,
+    acp::{self, Event, Session},
+    cli_identity::{self, Identity},
+    output::Output,
+    request::{Protocol, prompt, validate},
+};
+use axum::{
+    Json, Router,
+    body::{Body, Bytes},
+    extract::{DefaultBodyLimit, FromRequest, Request, State},
+    http::{StatusCode, header},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use futures_util::StreamExt;
+use serde_json::{Value, json};
+use std::{
+    collections::VecDeque,
+    convert::Infallible,
+    net::{Ipv4Addr, SocketAddr},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+use subtle::ConstantTimeEq;
+use tokio::{
+    net::TcpListener,
+    sync::{OwnedSemaphorePermit, Semaphore, watch},
+};
+use uuid::Uuid;
+
+const CHANGED: &str = "Kiro CLI 登录已变化，请确认账户后重新启动代理";
+const MESSAGES_PATH: &str = "/v1/messages";
+const RESPONSES_PATH: &str = "/v1/responses";
+const MODELS_PATH: &str = "/v1/models";
+const ANTHROPIC_VERSION: &str = "2023-06-01";
+
+/// Resolves to the CLI-selected model when a new session starts.
+pub const DEFAULT_MODEL: &str = "kiro-default";
+
+struct Server {
+    binary: PathBuf,
+    identity: Identity,
+    key: String,
+    models: Vec<String>,
+    default_model: Option<String>,
+    sandbox: bool,
+    stop: watch::Sender<bool>,
+    permits: Arc<Semaphore>,
+    stats: Mutex<Stats>,
+}
+
+#[derive(Default)]
+struct Stats {
+    completed: u64,
+    failed: u64,
+    cancelled: u64,
+    recent: VecDeque<Value>,
+}
+
+pub struct Proxy {
+    server: Arc<Server>,
+    pub addr: SocketAddr,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for Proxy {
+    fn drop(&mut self) {
+        self.server.stop.send_replace(true);
+    }
+}
+
+async fn verify_identity(binary: &Path, expected: &Identity) -> Checked<()> {
+    if !expected.identifiable() {
+        return Err("CLI 未提供可核对的身份，请检查网络并重新登录");
+    }
+    if cli_identity::read(binary).await?.as_ref() != Some(expected) {
+        return Err(CHANGED);
+    }
+    Ok(())
+}
+
+impl Proxy {
+    pub async fn start(binary: PathBuf, identity: Identity, port: u16) -> Checked<Self> {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))
+            .await
+            .map_err(|_| "本机代理端口不可用，请在设置中改用其他端口")?;
+        let addr = listener.local_addr().map_err(|_| "无法读取本机端口")?;
+        let session = Session::connect(&binary).await?;
+        verify_identity(&binary, &identity).await?;
+        let (stop, mut cancel) = watch::channel(false);
+        let mut models = vec![DEFAULT_MODEL.to_owned()];
+        for model in session
+            .models()
+            .iter()
+            .chain(session.model().map(str::to_owned).iter())
+        {
+            if !models.contains(model) {
+                models.push(model.clone());
+            }
+        }
+        let server = Arc::new(Server {
+            binary,
+            identity,
+            key: format!("kp_{}", Uuid::new_v4().simple()),
+            models,
+            default_model: session.model().map(str::to_owned),
+            sandbox: session.sandboxed(),
+            stop,
+            permits: Arc::new(Semaphore::new(2)),
+            stats: Mutex::default(),
+        });
+        drop(session);
+        let routes = Router::new()
+            .route(MODELS_PATH, get(list))
+            .route(MESSAGES_PATH, post(messages))
+            .route(RESPONSES_PATH, post(responses))
+            .layer(DefaultBodyLimit::max(1024 * 1024))
+            .layer(middleware::from_fn_with_state(server.clone(), authenticate))
+            .with_state(server.clone());
+        let task = tokio::spawn(async move {
+            let _ = axum::serve(listener, routes)
+                .with_graceful_shutdown(async move {
+                    let _ = cancel.changed().await;
+                })
+                .await;
+        });
+        Ok(Self { server, addr, task })
+    }
+
+    pub fn running(&self) -> bool {
+        !self.task.is_finished() && !*self.server.stop.borrow()
+    }
+
+    pub async fn stop(mut self) {
+        self.server.stop.send_replace(true);
+        if tokio::time::timeout(Duration::from_secs(2), &mut self.task)
+            .await
+            .is_err()
+        {
+            self.task.abort();
+            let _ = (&mut self.task).await;
+        }
+    }
+
+    pub fn local_key(&self) -> &str {
+        &self.server.key
+    }
+
+    pub fn snapshot(&self) -> Value {
+        let s = &self.server;
+        let stats = s.stats.lock().unwrap();
+        json!({
+            "url":format!("http://{}", self.addr), "model":s.default_model,
+            "models":s.models, "sandbox":s.sandbox, "active":2-s.permits.available_permits(),
+            "completed":stats.completed,"failed":stats.failed,"cancelled":stats.cancelled,
+            "recent":stats.recent
+        })
+    }
+}
+
+type Shared = Arc<Server>;
+
+fn error_response(p: Protocol, status: StatusCode, msg: &str) -> Response {
+    let code = match status.as_u16() {
+        400 | 422 => "invalid_request_error",
+        401 => "authentication_error",
+        429 => "rate_limit_error",
+        _ => "api_error",
+    };
+    let err = json!({"type":code,"message":msg});
+    let body = if p == Protocol::Messages {
+        json!({"type":"error","error":err})
+    } else {
+        json!({"error":err})
+    };
+    (status, Json(body)).into_response()
+}
+
+async fn authenticate(State(s): State<Shared>, req: Request, next: Next) -> Response {
+    let h = req.headers();
+    let protocol = if req.uri().path() == MESSAGES_PATH {
+        Protocol::Messages
+    } else {
+        Protocol::Responses
+    };
+    let supplied = h
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .or_else(|| h.get("x-api-key").and_then(|v| v.to_str().ok()));
+    if h.contains_key(header::ORIGIN)
+        || h.contains_key("sec-fetch-site")
+        || !supplied.is_some_and(|v| bool::from(v.as_bytes().ct_eq(s.key.as_bytes())))
+    {
+        return error_response(
+            protocol,
+            StatusCode::UNAUTHORIZED,
+            "invalid local access key",
+        );
+    }
+    let mut stop = s.stop.subscribe();
+    if *stop.borrow() {
+        return error_response(protocol, StatusCode::SERVICE_UNAVAILABLE, "proxy stopped");
+    }
+    tokio::select! {
+        _=stop.changed()=>error_response(protocol,StatusCode::SERVICE_UNAVAILABLE,"proxy stopped"),
+        response=next.run(req)=>response
+    }
+}
+
+async fn list(State(s): State<Shared>) -> Json<Value> {
+    let data: Vec<_> = s
+        .models
+        .iter()
+        .map(|id| {
+            json!({
+                "id":id,"type":"model","display_name":id,"object":"model","created":0,
+                "created_at":"1970-01-01T00:00:00Z","owned_by":"kiro-cli"
+            })
+        })
+        .collect();
+    Json(
+        json!({"object":"list","first_id":data.first().map(|m| &m["id"]),
+        "last_id":data.last().map(|m| &m["id"]),"data":data,"has_more":false}),
+    )
+}
+
+async fn messages(State(s): State<Shared>, req: Request) -> Response {
+    if !req
+        .headers()
+        .get("anthropic-version")
+        .is_some_and(|v| v == ANTHROPIC_VERSION)
+        || req.headers().contains_key("anthropic-beta")
+    {
+        return error_response(
+            Protocol::Messages,
+            StatusCode::BAD_REQUEST,
+            &format!("expected anthropic-version {ANTHROPIC_VERSION} without beta features"),
+        );
+    }
+    generate(s, Protocol::Messages, req).await
+}
+
+async fn responses(State(s): State<Shared>, req: Request) -> Response {
+    generate(s, Protocol::Responses, req).await
+}
+
+enum Outcome {
+    Cancelled,
+    Completed,
+    Failed(&'static str),
+}
+
+impl Outcome {
+    fn stream_failure(error: &str) -> Self {
+        // Keep recent activity free of prompt text and CLI diagnostics.
+        Self::Failed(match error {
+            acp::TIMEOUT => "timeout",
+            acp::LOGIN => "upstream_auth",
+            acp::DENIED => "tool_denied",
+            acp::CLOSED => "interrupted",
+            _ => "protocol",
+        })
+    }
+}
+
+struct RequestLog {
+    output: Output,
+    server: Shared,
+    start: Instant,
+    outcome: Outcome,
+    _permit: OwnedSemaphorePermit,
+}
+
+impl Drop for RequestLog {
+    fn drop(&mut self) {
+        let mut stats = self.server.stats.lock().unwrap();
+        let (outcome, error) = match self.outcome {
+            Outcome::Cancelled => {
+                stats.cancelled += 1;
+                ("cancelled", None)
+            }
+            Outcome::Completed => {
+                stats.completed += 1;
+                ("completed", None)
+            }
+            Outcome::Failed(reason) => {
+                stats.failed += 1;
+                ("failed", Some(reason))
+            }
+        };
+        let protocol = if self.output.protocol == Protocol::Responses {
+            "Responses"
+        } else {
+            "Messages"
+        };
+        stats.recent.truncate(29);
+        stats.recent.push_front(json!({
+            "outcome":outcome,"reason":error,"model":self.output.model,"protocol":protocol,
+            "duration_ms":self.start.elapsed().as_millis() as u64,
+            "credits":self.output.credits,
+            "at":std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64
+        }));
+    }
+}
+
+async fn generate(s: Shared, p: Protocol, req: Request) -> Response {
+    let permit = match s.permits.clone().try_acquire_owned() {
+        Ok(permit) => permit,
+        Err(_) => {
+            return error_response(
+                p,
+                StatusCode::TOO_MANY_REQUESTS,
+                "both CLI workers are busy",
+            );
+        }
+    };
+    let body = match tokio::time::timeout(
+        Duration::from_secs(15),
+        Json::<Value>::from_request(req, &s),
+    )
+    .await
+    {
+        Ok(Ok(Json(value))) => value,
+        Ok(Err(e)) => return error_response(p, e.status(), "expected a JSON request under 1 MiB"),
+        Err(_) => return error_response(p, StatusCode::REQUEST_TIMEOUT, "request body timeout"),
+    };
+    let model = body["model"].as_str().unwrap_or_default();
+    if !s.models.iter().any(|m| m == model) {
+        return error_response(p, StatusCode::BAD_REQUEST, "unknown CLI model");
+    }
+    let stream = match validate(p, &body) {
+        Ok(v) => v,
+        Err(e) => return error_response(p, StatusCode::BAD_REQUEST, &e),
+    };
+    let mut turn = RequestLog {
+        output: Output::new(p, model.to_owned()),
+        server: s.clone(),
+        start: Instant::now(),
+        outcome: Outcome::Cancelled,
+        _permit: permit,
+    };
+    let text = match prompt(p, &body) {
+        Ok(v) => v,
+        Err(e) => {
+            turn.outcome = Outcome::Failed("unsupported_input");
+            return error_response(p, StatusCode::BAD_REQUEST, e);
+        }
+    };
+    let mut session = match Session::connect(&s.binary).await {
+        Ok(session) => session,
+        Err(e) => {
+            turn.outcome = Outcome::Failed("connection");
+            return error_response(p, StatusCode::BAD_GATEWAY, e);
+        }
+    };
+    if model != DEFAULT_MODEL
+        && session.model() != Some(model)
+        && let Err(e) = session.select_model(model).await
+    {
+        turn.outcome = Outcome::Failed("model");
+        return error_response(p, StatusCode::BAD_REQUEST, e);
+    }
+    // Check after session creation, immediately before any user input is sent.
+    if verify_identity(&s.binary, &s.identity).await.is_err() {
+        turn.outcome = Outcome::Failed("identity");
+        s.stop.send_replace(true);
+        return error_response(p, StatusCode::SERVICE_UNAVAILABLE, CHANGED);
+    }
+    let mut cancel = s.stop.subscribe();
+    let events = async_stream::stream! {
+        if *cancel.borrow(){return}
+        let mut inner=Box::pin(session.prompt(text));
+        loop {
+            tokio::select!{
+                biased;
+                _=cancel.changed()=>return,
+                value=inner.next()=>match value {Some(event)=>yield event,None=>return}
+            }
+        }
+    };
+    deliver(turn, stream, events).await
+}
+
+fn wire(value: Value) -> Result<Bytes, Infallible> {
+    Ok(format!(
+        "event: {}\ndata: {}\n\n",
+        value["type"].as_str().unwrap(),
+        value
+    )
+    .into())
+}
+
+async fn deliver(
+    mut turn: RequestLog,
+    stream: bool,
+    events: impl futures_util::Stream<Item = Checked<Event>> + Send + 'static,
+) -> Response {
+    let mut events = Box::pin(events);
+    if stream {
+        let body = async_stream::stream! {
+            let mut turn = turn;
+            let (output, outcome) = (&mut turn.output, &mut turn.outcome);
+            let start = output.start();
+            yield wire(output.number(start));
+            while let Some(event) = events.next().await {
+                let batch = event.and_then(|event| output.accept(event));
+                match batch {
+                    Ok(batch) => for value in batch {
+                        yield wire(output.number(value));
+                    },
+                    Err(error) => {
+                        *outcome = Outcome::stream_failure(error);
+                        let failure = output.failed(error);
+                        yield wire(output.number(failure));
+                        return;
+                    }
+                }
+            }
+            match output.finish() {
+                Ok((batch, _)) => {
+                    *outcome = Outcome::Completed;
+                    for value in batch { yield wire(output.number(value)); }
+                }
+                Err(error) => {
+                    *outcome = Outcome::stream_failure(error);
+                    let failure = output.failed(error);
+                    yield wire(output.number(failure));
+                }
+            }
+        };
+        return (
+            [
+                (header::CONTENT_TYPE, "text/event-stream"),
+                (header::CACHE_CONTROL, "no-cache"),
+            ],
+            Body::from_stream(body),
+        )
+            .into_response();
+    }
+    let (output, outcome) = (&mut turn.output, &mut turn.outcome);
+    while let Some(event) = events.next().await {
+        let batch = event.and_then(|e| output.accept(e));
+        if let Err(e) = batch {
+            *outcome = Outcome::stream_failure(e);
+            return error_response(output.protocol, StatusCode::BAD_GATEWAY, e);
+        }
+    }
+    match output.finish() {
+        Ok((_, body)) => {
+            *outcome = Outcome::Completed;
+            Json(body).into_response()
+        }
+        Err(e) => {
+            *outcome = Outcome::stream_failure(e);
+            error_response(output.protocol, StatusCode::BAD_GATEWAY, e)
+        }
+    }
+}

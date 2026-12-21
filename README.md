@@ -1,2 +1,110 @@
-# Kicooper
-kiro-cooper(Kicooper) is a small proxy that connects Claude and Codex to Kiro’s backend API. Imagine a cooper in the middle, tending the staves and keeping the hoops snug, so every request can flow through.
+<p align="center">
+  <img src="docs/kicooper-logo-transparent.png" width="100" alt="Kicooper logo">
+</p>
+<h1 align="center">Kicooper</h1>
+<p align="center">A lightweight desktop bridge from Kiro CLI to local AI applications.</p>
+<p align="center">
+  <a href="#features">Features</a> ·
+  <a href="#quick-start">Quick Start</a> ·
+  <a href="#local-api">Local API</a>
+</p>
+
+Kicooper runs in the system tray on Windows and the menu bar on macOS. It uses your existing Kiro CLI login to expose a local API in OpenAI Responses and Anthropic Messages formats.
+
+```text
+Local application  →  Kicooper proxy  →  Kiro CLI (ACP V3)
+```
+
+## Features
+
+- **Local proxy** — start and stop the service from the desktop app; no terminal needs to remain open.
+- **Model management** — discover, search, select, and copy available model IDs, or follow the CLI default (`kiro-default`).
+- **Developer-friendly API** — JSON and SSE streaming responses, ready-to-copy request examples, and a built-in single-turn chat.
+- **Local access** — listens on loopback by default and uses a temporary API key.
+
+<p align="center">
+  <img src="docs/kiro-proxy.png" width="46%" alt="Kicooper proxy dashboard">
+  <img src="docs/kicooper-models.png" width="46%" alt="Model search and selection">
+</p>
+<p align="center"><sub>Screenshots use demo data. Available models depend on your Kiro CLI account.</sub></p>
+
+## Quick Start
+
+Build from source on **Windows 11** or **macOS**.
+
+### Prerequisites
+
+- [Git](https://git-scm.com/downloads)
+- [Node.js](https://nodejs.org/en/download) (24.x recommended, with npm)
+- [Rust](https://rustup.rs/) (stable)
+- [Kiro CLI](https://kiro.dev/cli/) 3.9.0 or later, for [ACP V3 workspace trust](https://kiro.dev/docs/cli/v3/acp-migration/)
+
+Verify your CLI installation and sign in if needed:
+
+```sh
+kiro-cli --version
+kiro-cli whoami
+# If not signed in:
+kiro-cli login
+```
+
+### Windows 11
+
+Install the native [Windows Kiro CLI](https://kiro.dev/docs/getting-started/installation/) (not WSL), then follow [Tauri's Windows prerequisites](https://v2.tauri.app/start/prerequisites/#windows): Microsoft C++ Build Tools with Desktop development with C++, Windows SDK, and WebView2. Use the Rust MSVC toolchain.
+
+Open PowerShell:
+
+```powershell
+git clone --branch work --single-branch https://github.com/CodeFancier/Kicooper.git
+Set-Location .\Kicooper\frontend
+npm.cmd ci
+npm.cmd run tauri -- build --no-bundle
+Start-Process -FilePath .\src-tauri\target\release\kicooper-desktop.exe
+```
+
+### macOS
+
+Install Xcode command-line tools with `xcode-select --install`. Then open Terminal:
+
+```sh
+git clone --branch work --single-branch https://github.com/CodeFancier/Kicooper.git
+cd Kicooper/frontend
+npm ci
+APPLE_SIGNING_IDENTITY=- npm run tauri -- build --bundles app
+open src-tauri/target/release/bundle/macos/Kicooper.app
+```
+
+The macOS build uses [ad-hoc signing](https://v2.tauri.app/distribute/sign/macos/#ad-hoc-signing); no Apple Developer account is required for local use.
+
+If you already have the `work` checkout, run the build commands from its `frontend` directory. Launch the generated application directly on subsequent runs.
+
+## Usage
+
+1. Open Kicooper from the tray or menu bar, verify your Kiro CLI account, and start the proxy.
+2. Wait for it to become ready. The default address is `http://127.0.0.1:8337`.
+3. Choose a model or use the CLI default. Open the Responses or Messages panel to copy the temporary API key and request examples.
+
+The proxy stays running when its window is closed. Stop it using the dashboard switch; the temporary API key expires when the proxy stops. You can enable automatic proxy startup or change the port in Preferences. Starting the proxy checks the login and model list without generating a response; inference requests may consume your Kiro quota.
+
+## Local API
+
+All endpoints accept `Authorization: Bearer <temporary-key>`.
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /v1/models` | List available models without running inference. |
+| `POST /v1/responses` | OpenAI Responses-format text requests. |
+| `POST /v1/messages` | Anthropic Messages-format text requests; also requires `anthropic-version: 2023-06-01`. |
+
+Both generation endpoints support JSON and SSE. Currently, each request creates an independent, single-turn text session; multi-turn history, system prompts, and client-side tool calls are not supported. Share the API key only with trusted local applications.
+
+## Troubleshooting
+
+- **Kiro CLI not found:** check `Get-Command kiro-cli.exe` on Windows or `command -v kiro-cli` on macOS. Restart Kicooper after updating PATH.
+- **Windows build cannot find `link.exe`:** check C++ Build Tools, Windows SDK, and Rust MSVC, then reopen PowerShell.
+- **Web preview only:** `npm run dev` is for frontend preview; use the desktop build above. If `frontend` is missing, check that you are on the `work` branch.
+- **Account or port issues:** recheck the CLI account in Kicooper, or choose an available port in Preferences.
+
+## License
+
+[Apache License 2.0](LICENSE)
