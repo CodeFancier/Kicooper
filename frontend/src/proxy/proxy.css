@@ -90,6 +90,8 @@
 .kp-logo + h1 {font-size:18px;letter-spacing:-.55px;}
 .kp-actions {margin-left:auto;gap:1px!important;}
 .kp-icon {height:32px;width:32px;color:var(--hint);}
+.kp-quit {margin-left:6px;padding:0 8px;white-space:nowrap;color:var(--hint);border:1px solid var(--rule);}
+.kp-quit:is(:hover,:focus-visible) {color:var(--danger);background:color-mix(in srgb,var(--danger) 9%,transparent);border-color:currentColor;}
 .kp-panel header>.kp-icon:first-child {margin-left:-7px;}
 .kp-panel :is(.kp-icon,.kp-shortcuts button):hover{background:var(--well);color:var(--label);}
 .kp-body {padding:0 var(--pad) 17px;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;min-height:0;animation:kp-appear .24s cubic-bezier(.23,.85,.32,1);}
@@ -147,7 +149,7 @@
 .kp-line select,.kp-line input[type=number] {font-size:13px;border-radius:8px;background:var(--well);padding:7px 10px;max-width:73%;text-overflow:ellipsis;}
 .kp-line input[type=number] {width:90px;}
 .kp-line input[type=checkbox] {accent-color:var(--accent);height:18px;width:18px;}
-.kp-panel :is(.kp-link,.kp-button,.kp-shortcuts button) {display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:32px;border-radius:10px;font-size:13px;font-weight:540;}
+.kp-panel :is(.kp-link,.kp-button,.kp-quit,.kp-shortcuts button) {display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:32px;border-radius:10px;font-size:13px;font-weight:540;}
 .kp-panel .kp-link {color:var(--accent);flex:none;font-size:13px;}
 .kp-panel .kp-link:hover {text-decoration:underline;}
 .kp-button {padding:9px 16px; background:var(--well);}
@@ -256,10 +258,12 @@
   .kp-stage{padding-inline:6px}
   .kp-panel h2{font-size:19px}
   .kp-panel h1{font-size:15px}
+  .kp-panel .kp-actions .kp-icon{width:36px}
+  .kp-quit svg{display:none}
   .kp-methods button{font-size:12px}
 }
 @media(prefers-contrast:more){.kp-panel{--hint:var(--label);--rule:var(--hint)}}
-@media(pointer:coarse){.kp-panel :is(.kp-icon,.kp-link){min-height:44px}.kp-panel .kp-icon{width:44px}}
+@media(pointer:coarse){.kp-panel :is(.kp-icon,.kp-link,.kp-quit){min-height:44px}.kp-panel .kp-icon{width:44px}}
 .kp-import {margin-top:16px;min-width:0;}
 .kp-import legend {font-size:13px;}
 .kp-apps {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:9px 0;}
