@@ -10,6 +10,7 @@ axum = "0.8"
 base64 = "0.23"
 futures-util = "0.3"
 reqwest = { version = "0.13", default-features = false, features = ["json"] }
+rusqlite = { version = "0.44", default-features = false, features = ["bundled", "limits"] }
 serde_json = "1"
 tempfile = "3"
 subtle = "2"

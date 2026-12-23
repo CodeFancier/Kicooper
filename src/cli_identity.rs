@@ -165,6 +165,14 @@ fn text(value: &Value) -> Option<&str> {
         .filter(|s| !s.is_empty() && !s.contains(char::is_control))
 }
 
+pub(crate) fn valid_email(s: &str) -> bool {
+    s.len() <= 320
+        && !s.contains(char::is_whitespace)
+        && !s.contains(char::is_control)
+        && s.split_once('@')
+            .is_some_and(|(user, host)| !user.is_empty() && !host.is_empty() && !host.contains('@'))
+}
+
 // Kiro CLI 3.13 can append a plain-text profile even with --format json.
 // Only accept that block, and keep its ARN for subsequent identity checks.
 fn split_profile(stdout: &str) -> Result<(&str, Option<&str>), &'static str> {
@@ -217,13 +225,7 @@ fn parse(stdout: &[u8]) -> Result<Option<Identity>, &'static str> {
     {
         return Ok(None);
     }
-    let email = field("email").filter(|s| {
-        s.len() <= 320
-            && !s.contains(char::is_whitespace)
-            && s.split_once('@').is_some_and(|(user, host)| {
-                !user.is_empty() && !host.is_empty() && !host.contains('@')
-            })
-    });
+    let email = field("email").filter(|s| valid_email(s));
     let provider = normalize(field("provider").unwrap_or_default());
     let provider = [provider.as_str(), method.as_str()]
         .into_iter()

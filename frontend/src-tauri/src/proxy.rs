@@ -1,6 +1,6 @@
 //! UI state for the CLI-backed proxy. No upstream credentials enter the WebView.
 use kicooper::{
-    account_usage,
+    account_usage, app_identity,
     cli_identity::{self, Identity},
     cli_proxy::Proxy,
     runtime_log::RuntimeLog,
@@ -10,7 +10,7 @@ use std::{
     path::PathBuf,
     time::{Duration, Instant},
 };
-use tauri::State;
+use tauri::{Manager, State};
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
@@ -221,6 +221,16 @@ pub(crate) async fn proxy_action(
 #[tauri::command]
 pub(crate) fn proxy_logs(log: State<'_, RuntimeLog>) -> std::collections::VecDeque<Value> {
     log.snapshot()
+}
+
+// Independent of the CLI controller, including when CLI is missing or starting.
+#[tauri::command]
+pub(crate) async fn proxy_app_identity(app: tauri::AppHandle) -> Result<Value, &'static str> {
+    const UNAVAILABLE: &str = "无法读取 Kiro APP 账户记录";
+    let config = app.path().config_dir().map_err(|_| UNAVAILABLE)?;
+    tauri::async_runtime::spawn_blocking(move || app_identity::read(&config))
+        .await
+        .map_err(|_| UNAVAILABLE)
 }
 
 // Query on demand, outside the controller lock and the local HTTP API.

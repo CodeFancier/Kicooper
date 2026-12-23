@@ -19,6 +19,7 @@ Local application  →  Kicooper proxy  →  Kiro CLI (ACP V3)
 
 - **Local proxy** — start and stop the service from the desktop app; no terminal needs to remain open.
 - **Model management** — discover, search, select, and copy available model IDs, or follow the CLI default (`kiro-default`).
+- **Kiro accounts** — compare the CLI email with the local Kiro IDE account record, even when the proxy is stopped.
 - **Kiro account usage** — check your plan, credits used and remaining, and billing reset date even when the proxy is stopped.
 - **Request statistics** — compare request counts and percentages by model across both APIs or for one endpoint.
 - **Runtime logs** — review proxy events and request outcomes, filter by severity, and copy the visible entries.
@@ -90,6 +91,14 @@ The bottom shortcuts open single-turn chat (**单轮对话**), usage (**用量�
 
 The proxy stays running when its window is closed. Stopping it with the dashboard switch invalidates the key. Each start generates a new key, so update your client after restarting. You can enable automatic startup or change the port in Preferences. Startup checks the login and model list without generating a response. Inference requests may consume your Kiro quota.
 
+### Check your Kiro accounts
+
+Click the account below the proxy status or **查看 Kiro 账户** to open **Kiro 账户**. The **Kiro CLI** login determines which account the proxy and **用量查询** use. **Kiro APP** shows the email last recorded by the desktop IDE, even if the CLI is missing or signed out. Changing the IDE account alone does not switch or stop the proxy.
+
+Kicooper checks the default IDE profile at startup, on window focus, when opening the account page and on manual refresh. The IDE can retain an old email after sign-out or an account change. **用量同步于** is the IDE usage snapshot time. The optional profile label comes from a separate file, so Kicooper only compares emails. Confirm the active login in Kiro if the record looks stale.
+
+The desktop app reads the IDE's local `state.vscdb` account metadata and recognized profile names under `Kiro/User/globalStorage` in `%APPDATA%` on Windows or `~/Library/Application Support` on macOS. It does not read IDE tokens, persist the account record, log it or serve it over HTTP. Custom data directories and changes to Kiro's storage format can make a record unavailable.
+
 ### Import into CC Switch
 
 Install [CC Switch](https://github.com/farion1231/cc-switch) on the same computer. Start the proxy in the Kicooper desktop app and open **快速接入**. Under **CC Switch**, select **Claude Code** or **Codex**, then click **导入到 CC Switch**. Review the local address and confirm the import in CC Switch. Activate the new provider and restart the client.
@@ -130,7 +139,7 @@ The bridge supports text conversations. It accepts the clients’ optional tool 
 
 ### Query usage
 
-Open **用量查询** with a confirmed Kiro CLI login. The **Kiro 账户用量** section shows your account's credit usage across clients, including the plan limit and reset date when available. Bonus and add-on credits appear separately. Click the refresh icon to check again.
+Open **用量查询** with a confirmed Kiro CLI login. The **Kiro CLI 账户用量** section shows your account's credit usage across clients, including the plan limit and reset date when available. Bonus and add-on credits appear separately. Click the refresh icon to check again.
 
 The desktop app calls the Kiro CLI V3 ACP extension `_kiro/account/getUsage` when you open the page or refresh it. This works with the proxy stopped and sends no prompt. If your CLI or account does not provide usage data, you can still view local statistics while the proxy is running.
 
