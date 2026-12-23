@@ -35,6 +35,9 @@ printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":
 case "$prompt" in
     *'"text":"wait"'*) IFS= read -r wait ;;
     *'"text":"interrupt"'*) exit 1 ;;
+    *'"text":"malformed-tools"'*)
+        printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"mock","update":{"sessionUpdate":"session_info_update","_meta":{"kiro":{"kind":"turn_completion","promptTurnSummaries":[{"usedTools":{"name":"private-tool"}}]}}}}}'
+        ;;
 esac
 printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"mock","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"世界"}}}}'
 printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"mock","update":{"sessionUpdate":"session_info_update","_meta":{"kiro":{"kind":"turn_completion","promptTurnSummaries":[{"unit":"credit","usage":0.25}]}}}}}'
@@ -441,18 +444,30 @@ async fn rejects_invalid_protocol_fields_and_headers_before_opening_acp() {
 
 #[tokio::test]
 async fn partial_cli_text_never_becomes_a_successful_response() {
+    assert_failed_turn("interrupt", "interrupted").await;
+}
+
+#[tokio::test]
+async fn malformed_tool_metadata_cannot_be_overwritten_by_a_later_success() {
+    assert_failed_turn("malformed-tools", "protocol").await;
+}
+
+async fn assert_failed_turn(prompt: &str, reason: &str) {
     let fixture = Fixture::start().await;
     for (path, failure) in [("messages", "error"), ("responses", "response.failed")] {
         for stream in [false, true] {
             let mut body = turn(path, stream);
             if path == "messages" {
-                body["messages"][0]["content"] = "interrupt".into();
+                body["messages"][0]["content"] = prompt.into();
             } else {
-                body["input"] = "interrupt".into();
+                body["input"] = prompt.into();
             }
             let response = fixture.post(path).json(&body).send().await.unwrap();
+            let status = response.status();
+            let text = response.text().await.unwrap();
+            assert!(!text.contains("private-tool"));
             if stream {
-                let text = response.text().await.unwrap();
+                assert_eq!(status, 200);
                 let last = text
                     .lines()
                     .filter_map(|line| line.strip_prefix("event: "))
@@ -460,20 +475,23 @@ async fn partial_cli_text_never_becomes_a_successful_response() {
                 assert_eq!(last, Some(failure));
                 assert!(!text.contains("message_stop") && !text.contains("response.completed"));
             } else {
-                assert_eq!(response.status(), 502);
-                assert!(!response.text().await.unwrap().contains("Hello"));
+                assert_eq!(status, 502);
+                assert!(!text.contains("Hello"));
             }
         }
     }
     let stats = fixture.proxy.snapshot();
     assert_eq!(stats["failed"], 4);
     assert_eq!(stats["usage"]["total"]["model_requests"], json!({"fast":4}));
-    assert_eq!(fixture.log.snapshot()[0]["level"], "error");
-    assert_eq!(fixture.log.snapshot()[0]["reason"], "interrupted");
+    let log = json!(fixture.log.snapshot());
+    assert_eq!(log[0]["level"], "error");
+    assert_eq!(log[0]["reason"], reason);
     assert_eq!(stats["usage"]["total"]["reported"], 0);
     assert_eq!(stats["usage"]["total"].get("credits"), Some(&Value::Null));
     assert_eq!(stats["completed"], 0);
-    assert_eq!(stats["recent"][0]["reason"], "interrupted");
+    assert_eq!(stats["recent"][0]["reason"], reason);
+    assert!(!stats.to_string().contains("private-tool"));
+    assert!(!log.to_string().contains("private-tool"));
     fixture.stop().await;
 }
 
