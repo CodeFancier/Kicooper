@@ -89,7 +89,9 @@ The macOS build uses [ad-hoc signing](https://v2.tauri.app/distribute/sign/macos
 
 The bottom shortcuts open single-turn chat (**单轮对话**), usage (**用量查询**) and runtime logs (**运行日志**). Logs remain available when the proxy is stopped.
 
-The proxy stays running when its window is closed. Stopping it with the dashboard switch invalidates the key. Each start generates a new key, so update your client after restarting. You can enable automatic startup or change the port in Preferences. Startup checks the login and model list without generating a response. Inference requests may consume your Kiro quota.
+Closing the window or clicking **−** keeps the proxy running. Click **退出** in the top right to quit Kicooper and stop the proxy. To stop only the proxy, use the dashboard switch. Stopping the proxy invalidates the key. Each start generates a new key, so update your client after restarting.
+
+You can enable automatic startup or change the port in Preferences. Startup checks the login and model list without generating a response. Inference requests may consume your Kiro quota.
 
 ### Check your Kiro accounts
 

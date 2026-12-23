@@ -44,6 +44,7 @@ async function openQuickConnect(page) {
 
 test("the tray dashboard fits without scrolling and groups connection options", async t => {
   const page = await preview(t);
+  assert.equal(await page.getByRole("button", { name: "退出 Kicooper" }).count(), 0);
   for (const size of [{ width: 320, height: 480 }, { width: 440, height: 600 }]) {
     await page.setViewportSize(size);
     assert.ok(await page.locator(".kp-body").evaluate(el =>
@@ -54,6 +55,32 @@ test("the tray dashboard fits without scrolling and groups connection options", 
   assert.ok(await page.getByRole("button", { name: "CC Switch", exact: true, pressed: true }).isVisible());
   await page.keyboard.press("Escape");
   await page.getByRole("heading", { name: "本机代理已就绪" }).waitFor();
+});
+
+test("desktop window controls distinguish quitting from hiding the window", async t => {
+  const page = await browser.newPage({ viewport: { width: 320, height: 480 }, hasTouch: true, reducedMotion: "reduce" });
+  t.after(() => page.close());
+  page.setDefaultTimeout(6000);
+  await page.addInitScript(() => {
+    window.isTauri = true;
+    window.windowCommands = [];
+    window.__TAURI_INTERNALS__ = {
+      async invoke(command) {
+        if (command === "proxy_action") return { state: "ready", revision: "stopped", service: null };
+        if (command === "proxy_app_identity") return { state: "missing", email: null, profile_name: null };
+        window.windowCommands.push(command);
+      },
+    };
+  });
+  await page.goto(origin);
+  await page.getByRole("heading", { name: "本机代理未启动" }).waitFor();
+  const header = page.locator("header");
+  assert.ok(await header.evaluate(el => el.scrollWidth <= el.clientWidth));
+  await header.getByRole("button", { name: "收起窗口" }).click();
+  await page.keyboard.press("Escape");
+  assert.deepEqual(await page.evaluate(() => window.windowCommands), ["hide_proxy", "hide_proxy"]);
+  await header.getByRole("button", { name: "退出 Kicooper" }).click();
+  assert.deepEqual(await page.evaluate(() => window.windowCommands), ["hide_proxy", "hide_proxy", "quit_proxy"]);
 });
 
 test("only logs are available until a changed account is confirmed", async t => {

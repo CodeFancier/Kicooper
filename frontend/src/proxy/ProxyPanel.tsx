@@ -613,7 +613,11 @@ export function ProxyPanel() {
         <div className="kp-actions">
           {((view==="home" && !connected) || view==="identity") && rescan}
           {view!=="settings"&&<button className="kp-icon" aria-label="偏好设置" title="偏好设置" onClick={()=>nav("settings")}><Settings2 size={18}/></button>}
-          {!demo&&<button className="kp-icon" aria-label="收起窗口" onClick={()=>void invoke("hide_proxy")}><Minus size={17}/></button>}
+          {!demo && <>
+            <button className="kp-icon" aria-label="收起窗口" title="收起窗口" onClick={()=>void invoke("hide_proxy")}><Minus size={17}/></button>
+            <button className="kp-quit" aria-label="退出 Kicooper" title={connected ? "退出 Kicooper 并停止代理" : "退出 Kicooper"}
+              onClick={()=>void invoke("quit_proxy")}><Power size={15}/>退出</button>
+          </>}
         </div>
       </header>
       <div className="kp-body" key={isQuickConnect ? "connect" : view}>
@@ -678,7 +682,6 @@ export function ProxyPanel() {
           {!valid&&<p className="kp-failed">端口范围为 1024 至 65535</p>}
           <label className="kp-line">打开应用时自动开启代理<input type="checkbox" checked={auto}
             onChange={e=>{setAuto(e.target.checked);localStorage.setItem("kp.auto",e.target.checked?"on":"off");}}/></label>
-          {!demo&&<button className="kp-link" onClick={()=>void invoke("quit_proxy")}><Power size={15}/>退出 Kicooper</button>}
         </>}
         {data&&(view==="responses"||view==="messages")&&<Connection key={view} data={data} messages={view==="messages"} model={model} onModel={setModel}
           checking={disabled} onCheck={()=>void execute("check")}/>}
