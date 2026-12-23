@@ -101,6 +101,15 @@
 .kp-state[data-warn=true] i {color:var(--warn);}
 .kp-account {display:flex;align-items:center;gap:4px;margin:2px 0 0 28px;max-width:calc(100% - 28px);text-align:left;border-radius:4px;color:var(--hint);font-size:13px;min-height:24px;}
 .kp-account:hover {color:var(--accent);}
+.kp-account span {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.kp-account b {flex:none;border-radius:5px;background:var(--hint-bg);color:var(--accent);font-size:11px;padding:1px 5px;margin-left:2px;}
+.kp-identity {padding:15px 0;border-bottom:1px solid var(--rule);}
+.kp-identity strong {display:flex;align-items:center;gap:8px;}
+.kp-identity svg {color:var(--accent);}
+.kp-identity p,.kp-identity>small {margin:7px 0 0 24px;overflow-wrap:anywhere;}
+.kp-identity p small {margin-top:2px;}
+.kp-identity-note {margin-top:13px;font-size:13px;line-height:1.6;}
+.kp-identity-note p {margin-bottom:3px;}
 .kp-switch {margin-left:auto;flex:none;width:43px;height:26px;background:color-mix(in srgb,var(--hint) 32%,var(--sheet));border-radius:18px;padding:3px;}
 .kp-switch span {display:block;width:20px;height:20px;background:white;box-shadow:0 1px 3px #0002;border-radius:100%;transition:transform .29s cubic-bezier(.26,.8,.24,1.18);}
 .kp-switch[aria-checked=true] {background:var(--accent);box-shadow:0 0 0 4px color-mix(in srgb,var(--sheet) 68%,transparent);}

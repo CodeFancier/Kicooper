@@ -63,7 +63,7 @@ test("only logs are available until a changed account is confirmed", async t => 
   assert.equal(await page.getByRole("switch").count(), 0);
   assert.equal(await page.getByRole("button", { name: /^快速接入/ }).count(), 0);
   await page.getByRole("button", { name: /dev@example.com/ }).click();
-  await page.getByText("当前账户").waitFor();
+  await page.getByRole("region", { name: "Kiro CLI" }).getByText("待确认").waitFor();
   await page.getByRole("button", { name: "返回主页" }).click();
   await page.getByRole("button", { name: "确认账户并启动" }).click();
   await tools.getByRole("button", { name: "单轮对话" }).waitFor();
@@ -73,7 +73,7 @@ test("only logs are available until a changed account is confirmed", async t => 
 test("a signed-in account can check its quota without starting the proxy", async t => {
   const page = await preview(t, "?cli=ready", "本机代理未启动");
   await page.getByRole("button", { name: "用量查询" }).click();
-  await page.getByRole("region", { name: "Kiro 账户用量" }).getByText(/KIRO PRO/).waitFor();
+  await page.getByRole("region", { name: "Kiro CLI 账户用量" }).getByText(/KIRO PRO/).waitFor();
   assert.equal(await page.getByRole("combobox", { name: "查询接口" }).count(), 0);
   assert.equal(await page.getByRole("button", { name: "复制用量查询命令" }).count(), 0);
 });
@@ -107,7 +107,8 @@ test("the model count opens the CLI list and the account opens login details", a
   await button("返回主页").click();
   assert.ok((await button("3 个模型").innerText()).includes(model));
   await page.getByRole("button", { name: /dev@example.com/ }).click();
-  await page.getByRole("heading", { name: "Kiro CLI 登录" }).waitFor();
+  await page.getByRole("heading", { name: "Kiro 账户" }).waitFor();
+  await page.getByText("APP 记录与 CLI 的邮箱相同。").waitFor();
   assert.equal(await page.getByRole("combobox").count(), 0);
   await button("返回主页").click();
   await openQuickConnect(page);
@@ -120,6 +121,90 @@ test("the model count opens the CLI list and the account opens login details", a
   await button("单轮对话").click();
   assert.equal(await page.getByRole("combobox").inputValue(), model);
   await button("返回主页").click();
+});
+
+test("APP records are visible without CLI access and never enable proxy or quota controls", async t => {
+  for (const [mode, heading] of [["missing", "未找到 Kiro CLI"], ["signed_out", "等待 CLI 登录"]]) {
+    const page = await preview(t, "?cli=" + mode + "&app=other", heading);
+    assert.equal(await page.getByRole("switch").count(), 0);
+    assert.equal(await page.getByRole("button", { name: "用量查询" }).count(), 0);
+    await page.getByRole("button", { name: /work@example.com.*APP 记录/ }).click();
+    const app = page.getByRole("region", { name: "Kiro APP" });
+    await app.getByText("GitHub").waitFor();
+    await app.getByText(/同步于/).waitFor();
+    await page.getByText(/APP 记录可能滞后/).waitFor();
+    assert.doesNotMatch(await page.getByRole("region", { name: "Kiro CLI" }).innerText(), /@/);
+  }
+});
+
+test("APP details distinguish differing, partial and unavailable records", async t => {
+  const page = await preview(t, "?app=other");
+  await page.getByRole("button", { name: /dev@example.com.*CLI/ }).click();
+  await page.getByText("APP 记录与 CLI 的邮箱不同。").waitFor();
+  await page.getByText(/代理和用量查询使用 CLI 账户/).waitFor();
+  await capture(page, "kicooper-accounts");
+  await page.setViewportSize({ width: 320, height: 480 });
+  await page.emulateMedia({ colorScheme: "dark" });
+  assert.ok(await page.locator(".kp-body").evaluate(el => el.scrollWidth <= el.clientWidth));
+  for (const [mode, label] of [["partial", "未提供邮箱"], ["missing", "未找到本地记录"],
+    ["signed_out", "无登录信息"], ["unknown", "无法读取"]]) {
+    await page.goto(origin + "?app=" + mode);
+    await page.getByRole("button", { name: /dev@example.com.*CLI/ }).click();
+    const app = page.getByRole("region", { name: "Kiro APP" });
+    await app.getByText(label).waitFor();
+    assert.doesNotMatch(await app.innerText(), /@|已登录/);
+    assert.doesNotMatch(await page.locator(".kp-body").innerText(), /邮箱相同|邮箱不同/);
+    if (mode === "partial") await page.getByText(/无法核对/).waitFor();
+  }
+});
+
+test("APP reads refresh independently, discard stale responses and keep the running CLI proxy", async t => {
+  const page = await browser.newPage({ reducedMotion: "reduce" });
+  t.after(() => page.close());
+  page.setDefaultTimeout(6000);
+  await page.addInitScript(() => {
+    window.isTauri = true;
+    window.actions = [];
+    window.appReads = 0;
+    window.__TAURI_INTERNALS__ = {
+      async invoke(command, args) {
+        if (command === "proxy_action") {
+          window.actions.push(args.action);
+          return { state: "running", revision: "current", identity: { email: "dev@example.com", provider: "Google" },
+            service: { url: "http://127.0.0.1:8337", key_suffix: "1234", models: ["kiro-default", "fast"] } };
+        }
+        if (command !== "proxy_app_identity") throw new Error(command);
+        const record = { state: "cached", email: "DEV@example.com", profile_name: "GitHub" };
+        switch (++window.appReads) {
+          case 1: return record;
+          case 2: return new Promise(resolve => { window.finishRead = () => resolve({ ...record, email: "stale@example.com" }); });
+          case 3: return { ...record, email: "new@example.com" };
+          case 4: return record;
+          default: throw "private error";
+        }
+      },
+    };
+  });
+  await page.goto(origin);
+  await page.getByRole("button", { name: /dev@example.com.*CLI/ }).click();
+  await page.waitForFunction(() => !!window.finishRead);
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  const app = page.getByRole("region", { name: "Kiro APP" });
+  await app.getByText("new@example.com").waitFor();
+  await page.evaluate(() => window.finishRead());
+  await page.getByText(/邮箱不同/).waitFor();
+  assert.match(await app.innerText(), /new@example.com/);
+  const refresh = page.getByRole("button", { name: "重新检测" });
+  await refresh.click();
+  await page.getByText("APP 记录与 CLI 的邮箱相同。").waitFor();
+  assert.doesNotMatch(await page.locator(".kp-body").innerText(), /登录方式相同|登录方式不同/);
+  await refresh.click();
+  await app.getByText("无法读取").waitFor();
+  assert.doesNotMatch(await app.innerText(), /@|private error/);
+  await page.getByRole("button", { name: "返回主页" }).click();
+  assert.ok(await page.getByRole("switch", { name: "停止代理" }).isChecked());
+  assert.ok((await page.evaluate(() => window.actions)).every(action => ["status", "scan"].includes(action)));
+  assert.doesNotMatch(await page.evaluate(() => JSON.stringify(localStorage)), /example.com/);
 });
 
 test("the selected model can be reset in a narrow dark window", async t => {
@@ -296,7 +381,7 @@ test("account usage is on demand, retries independently and discards stale repli
   });
   await page.goto(origin);
   const open = page.getByRole("button", { name: "用量查询" });
-  const account = page.getByRole("region", { name: "Kiro 账户用量" });
+  const account = page.getByRole("region", { name: "Kiro CLI 账户用量" });
   const refresh = account.getByRole("button", { name: "刷新账户用量" });
   const filter = page.getByRole("combobox", { name: "查询接口" });
   await open.waitFor();
@@ -355,7 +440,7 @@ test("model bars show request counts and shares for the selected endpoint", asyn
   assert.deepEqual(await rows.locator("code").allTextContents(), ["claude-sonnet-4.5", "auto", "claude-haiku-4.5"]);
   assert.deepEqual(await rows.locator("span").allTextContents(), ["3 次 50%", "2 次 33.3%", "1 次 16.7%"]);
   assert.equal(await rows.first().locator(".kp-bar div").evaluate(el => el.style.width), "50%");
-  await page.getByRole("region", { name: "Kiro 账户用量" }).getByText(/KIRO PRO/).waitFor();
+  await page.getByRole("region", { name: "Kiro CLI 账户用量" }).getByText(/KIRO PRO/).waitFor();
   await capture(page, "kicooper-usage");
   await page.getByRole("combobox", { name: "查询接口" }).selectOption("/v1/responses");
   assert.deepEqual(await rows.locator("code").allTextContents(), ["claude-sonnet-4.5", "auto"]);

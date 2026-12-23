@@ -15,6 +15,12 @@ export type AccountUsage = {
   plan: string | null; reset: string | null;
   pools: { kind: "plan" | "bonus" | "addon"; used: number; limit: number | null; expires_in_days: number | null }[];
 };
+export type AppIdentity = {
+  state: "missing" | "signed_out" | "unknown" | "cached";
+  profile_name: string | null;
+  email: string | null;
+  synced_ms?: number | null;
+};
 type Running = {
   usage: { total: Usage; endpoints: Record<string, Usage> };
   url: string; key_suffix: string; model: string | null; models: string[]; sandbox: boolean;
@@ -90,6 +96,17 @@ function initial(): Snapshot {
   return { ...base, state: "running", service: sample(8337), checked_ms: 2 };
 }
 let simulated = initial();
+
+export async function readAppIdentity(): Promise<AppIdentity> {
+  if (!demo) return invoke("proxy_app_identity");
+  const mode = params.get("app");
+  if (mode === "missing" || mode === "signed_out" || mode === "unknown")
+    return { state: mode, email: null, profile_name: null };
+  if (mode === "partial") return { state: "cached", email: null, profile_name: "Google" };
+  const other = mode === "other";
+  return { state: "cached", email: other ? "work@example.com" : account.email,
+    profile_name: other ? "GitHub" : "Google", synced_ms: Date.now() - 3600000 };
+}
 
 // Reopening the page during a slow CLI startup can reuse the in-flight query.
 let pendingUsage: { revision: string; result: Promise<AccountUsage> } | undefined;

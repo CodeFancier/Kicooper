@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import AppWindow from "lucide-react/icons/app-window";
 import ArrowLeft from "lucide-react/icons/arrow-left";
 import ArrowUp from "lucide-react/icons/arrow-up";
 import ChartColumn from "lucide-react/icons/chart-column";
@@ -24,13 +25,14 @@ import RefreshCw from "lucide-react/icons/refresh-cw";
 import ScrollText from "lucide-react/icons/scroll-text";
 import Search from "lucide-react/icons/search";
 import Settings2 from "lucide-react/icons/settings-2";
+import Terminal from "lucide-react/icons/terminal";
 import X from "lucide-react/icons/x";
-import { command, copySecret, demo, readAccountUsage, readLogs, readSecret, sendText,
-  type AccountUsage, type Command, type LogEntry, type Snapshot, type Usage } from "./runtime";
+import { command, copySecret, demo, readAccountUsage, readAppIdentity, readLogs, readSecret, sendText,
+  type AccountUsage, type AppIdentity, type Command, type LogEntry, type Snapshot, type Usage } from "./runtime";
 import brand from "../assets/kicooper-logo-transparent.png";
 import "./proxy.css";
 
-const titles = { home: "Kicooper", settings: "偏好设置", identity: "Kiro CLI 登录", models: "模型列表",
+const titles = { home: "Kicooper", settings: "偏好设置", identity: "Kiro 账户", models: "模型列表",
   responses: "Responses", messages: "Messages", activity: "用量查询", logs: "运行日志", connect: "CC Switch", test: "单轮对话" };
 const connectionViews = ["connect", "responses", "messages"] as const;
 const followCli = "kiro-default";
@@ -389,9 +391,9 @@ function AccountCredits({ revision }: { revision: string }) {
 
   const loading = result === undefined;
   const usage = typeof result === "object" ? result : undefined;
-  return <section className="kp-quota" aria-label="Kiro 账户用量" aria-busy={loading}>
+  return <section className="kp-quota" aria-label="Kiro CLI 账户用量" aria-busy={loading}>
     <div className="kp-between">
-      <strong>Kiro 账户用量{demo && " · 示例"}</strong>
+      <strong>Kiro CLI 账户用量{demo && " · 示例"}</strong>
       {usage?.plan && <span className="kp-plan">{usage.plan}</span>}
       <button className="kp-icon" aria-label="刷新账户用量" title="刷新账户用量" disabled={loading}
         onClick={() => { setResult(undefined); setRequest(request + 1); }}>
@@ -454,9 +456,78 @@ function Events({data}:{data:Snapshot}) {
   </>;
 }
 
+const appLabels = { cached: "本地记录", missing: "未找到本地记录", signed_out: "无登录信息", unknown: "无法读取" };
+const cliLabels = { running: "代理使用中", ready: "已登录", missing: "未找到", signed_out: "等待登录",
+  unknown: "无法确认", changed: "待确认" };
+
+function AccountDetails({ data, app, scanning }: { data?: Snapshot; app?: AppIdentity; scanning: boolean }) {
+  const cli = data?.identity;
+  const cached = app?.state === "cached";
+  let comparison = "";
+  if (cli && cached && !scanning) {
+    if (!cli.email || !app.email) comparison = "邮箱信息不完整，无法核对。";
+    else if (cli.email.toLowerCase() !== app.email.toLowerCase()) comparison = "APP 记录与 CLI 的邮箱不同。";
+    else comparison = "APP 记录与 CLI 的邮箱相同。";
+  }
+  return <>
+    <section className="kp-identity" aria-label="Kiro CLI">
+      <div className="kp-between">
+        <strong><Terminal size={16}/>Kiro CLI</strong>
+        <small>{data && !scanning ? cliLabels[data.state] : "检测中…"}</small>
+      </div>
+      {cli && !scanning && <p>{cli.email || "未提供邮箱"}<small>{cli.provider}</small></p>}
+      {data?.notice && !scanning && <small>{data.notice}</small>}
+    </section>
+    <section className="kp-identity" aria-label="Kiro APP" aria-live="polite">
+      <div className="kp-between">
+        <strong><AppWindow size={16}/>Kiro APP</strong>
+        <small>{app ? appLabels[app.state] : "检测中…"}</small>
+      </div>
+      {cached && <p>{app.email || "未提供邮箱"}
+        <span className="kp-between">
+          {app.profile_name && <small>本地配置 · {app.profile_name}</small>}
+          {app.synced_ms != null && <small>用量同步于 {new Date(app.synced_ms).toLocaleString("zh-CN", {
+            dateStyle: "short", timeStyle: "short", hour12: false })}</small>}
+        </span>
+      </p>}
+    </section>
+    <div className="kp-identity-note">
+      {comparison && <p>{comparison}</p>}
+      <small>代理和用量查询使用 CLI 账户。</small>
+      {cached && <small>APP 记录可能滞后，请在 Kiro 中确认登录状态。</small>}
+    </div>
+    {data && data.state !== "missing" &&
+      <div className="kp-field"><code>kiro-cli login</code><CopyAction name="复制命令" value="kiro-cli login"/></div>}
+    {data?.service && <div className="kp-line">命令沙盒<strong>{data.service.sandbox ? "已请求开启" : "CLI 未声明支持"}</strong></div>}
+  </>;
+}
+
+// APP scans run independently of CLI actions and never change the proxy's revision.
+function useAppIdentity() {
+  const [app, setApp] = useState<AppIdentity>();
+  const seq = useRef(0);
+  const refreshApp = useCallback(async () => {
+    const ticket = ++seq.current;
+    setApp(undefined);
+    try {
+      const next = await readAppIdentity();
+      if (ticket === seq.current) setApp(next);
+    } catch {
+      if (ticket === seq.current) setApp({ state: "unknown", email: null, profile_name: null });
+    }
+  }, []);
+  useEffect(() => {
+    void refreshApp();
+    window.addEventListener("focus", refreshApp);
+    return () => { window.removeEventListener("focus", refreshApp); };
+  }, [refreshApp]);
+  return { app, refreshApp };
+}
+
 export function ProxyPanel() {
   const [view,setView]=useState<View>("home");
   const [data,setData]=useState<Snapshot>();
+  const {app,refreshApp}=useAppIdentity();
   const [pending,setPending]=useState<Command>();
   const [error,setError]=useState("");
   const [model,setModel]=useState(followCli);
@@ -478,7 +549,7 @@ export function ProxyPanel() {
       if(ticket!==seq.current)return;
       if(current.current?.revision!==next.revision){
         setModel(followCli);
-        if(current.current?.service && !next.service)setView(page => page === "logs" ? page : "home");
+        if(current.current?.service && !next.service)setView(page => page === "logs" || page === "identity" ? page : "home");
         else if(!next.service && next.state !== "ready")setView(page => page === "activity" ? "home" : page);
       }
       current.current=next;setData(next);
@@ -515,7 +586,8 @@ export function ProxyPanel() {
   const modelCount = modelIds.length ? modelIds.length + " 个模型" : "CLI 默认模型";
   const selectedModel = model === followCli ? cliLabel(data) : model;
   const isQuickConnect = connectionViews.some(id => id === view);
-  const identity=data?.identity;
+  const identityLabel=data?.identity ? data.identity.email || data.identity.provider
+    : data && app?.state==="cached" ? app.email : null;
   const connected=!!service;
   const canStart=data?.state==="ready"||data?.state==="changed";
   const toggleLabel=connected?"停止代理":"启动代理";
@@ -525,8 +597,10 @@ export function ProxyPanel() {
   function nav(page:View){
     setView(page);setError("");
     if(page==="activity")void execute("status");
+    if(page==="identity")void refreshApp();
   }
-  const rescan=<button className="kp-icon" aria-label="重新检测" title="重新检测" onClick={()=>void execute("scan")} disabled={disabled}>
+  const rescan=<button className="kp-icon" aria-label="重新检测" title="重新检测"
+    onClick={()=>{void refreshApp();void execute("scan");}} disabled={disabled}>
     <RefreshCw size={16} className={pending==="scan"?"spin":""}/></button>;
 
   return <div className="kp-stage" data-demo={demo}>
@@ -537,7 +611,7 @@ export function ProxyPanel() {
           <button className="kp-icon" aria-label="返回主页" onClick={()=>nav("home")}><ArrowLeft size={18}/></button>}
         <h1>{isQuickConnect ? "快速接入" : titles[view]}</h1>
         <div className="kp-actions">
-          {view==="home" && !connected && rescan}
+          {((view==="home" && !connected) || view==="identity") && rescan}
           {view!=="settings"&&<button className="kp-icon" aria-label="偏好设置" title="偏好设置" onClick={()=>nav("settings")}><Settings2 size={18}/></button>}
           {!demo&&<button className="kp-icon" aria-label="收起窗口" onClick={()=>void invoke("hide_proxy")}><Minus size={17}/></button>}
         </div>
@@ -551,9 +625,10 @@ export function ProxyPanel() {
                 {pending==="start"||pending==="stop"||!data ? <LoaderCircle className="spin" size={18}/> : <i/>}
                 {title}
               </h2>
-              {identity && <button className="kp-account" onClick={()=>nav("identity")}>
-                {identity.email || identity.provider}<ChevronRight size={14}/>
-              </button>}
+              <button className="kp-account" title="Kiro 账户" onClick={()=>nav("identity")}>
+                <span>{identityLabel || "查看 Kiro 账户"}</span>
+                {identityLabel && <b>{data?.identity ? "CLI" : "APP 记录"}</b>}<ChevronRight size={14}/>
+              </button>
             </div>
             {(connected || data?.state==="ready") && <button className="kp-switch" role="switch" aria-checked={connected}
               aria-label={toggleLabel} title={toggleLabel} disabled={disabled || (!connected && !valid)}
@@ -595,13 +670,7 @@ export function ProxyPanel() {
         {view==="connect" && data && service && <SwitchImport key={data.revision} data={data} model={model} onModel={setModel}/>}
         {view==="models" && service && <ModelList ids={modelIds} current={service.model}
           selected={model} select={setModel}/>}
-        {view==="identity"&&<>
-          <div className="kp-line">登录方式<strong>{identity?.provider??"等待登录"}</strong></div>
-          {identity?.email&&<div className="kp-line">当前账户<strong>{identity.email}</strong></div>}
-          <div className="kp-line">账户检测{rescan}</div>
-          <div className="kp-field"><code>kiro-cli login</code><CopyAction name="复制命令" value="kiro-cli login"/></div>
-          {service&&<div className="kp-line">命令沙盒<strong>{service.sandbox?"已请求开启":"CLI 未声明支持"}</strong></div>}
-        </>}
+        {view==="identity"&&<AccountDetails data={data} app={app} scanning={pending==="scan"}/>}
         {view==="settings"&&<>
           <label className="kp-line">本机端口<input type="number" aria-label="本机端口" min={1024} max={65535} value={port}
             disabled={connected||disabled} onChange={e=>{setPort(e.target.value);
