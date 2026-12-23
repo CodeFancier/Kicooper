@@ -1,5 +1,5 @@
-//! Match a Kiro IDE usage sync to its local response. Keep identifiers inside
-//! this module and discard them when the read finishes.
+//! Match a Kiro IDE usage sync to a user ID. The SDK redacts email before
+//! logging, so no log entry is a source of account email.
 use chrono::{Local, NaiveDateTime};
 use serde_json::Value;
 use std::{
@@ -16,7 +16,7 @@ const MAX_WINDOWS: usize = 12;
 struct Response {
     at: i64,
     user: Option<String>,
-    email: Option<String>,
+    profile_arn: Option<String>,
 }
 
 fn response(line: &str) -> Option<Response> {
@@ -39,43 +39,33 @@ fn response(line: &str) -> Option<Response> {
     if !matches!(
         entry["commandName"].as_str()?,
         "GetUsageLimitsCommand" | "GetUsageLimits"
-    ) || entry["input"]
-        .get("origin")
-        .is_some_and(|s| s != "AI_EDITOR")
+    ) || entry["input"]["origin"] != "AI_EDITOR"
+        || entry
+            .get("clientName")
+            .is_some_and(|s| s != "CodeWhispererRuntimeClient")
     {
         return None;
     }
-    let info = &entry["output"]["userInfo"];
     // Request-only events don't identify the account.
     let status = entry["metadata"]
         .get("httpStatusCode")
         .or_else(|| entry["output"]["$metadata"].get("httpStatusCode"))
         .or_else(|| entry["error"]["$metadata"].get("httpStatusCode"))?;
-    // A newer failure or explicit redaction must not revive an older email.
-    let unavailable = Response {
-        at,
-        user: None,
-        email: None,
-    };
-    if status != 200 {
-        return Some(unavailable);
-    }
-    let user = info["userId"].as_str().filter(|s| {
-        (1..=256).contains(&s.len())
+    // Keep failed responses in the timeline so they can invalidate an older ID.
+    let user = entry["output"]["userInfo"]["userId"].as_str().filter(|s| {
+        status == 200
+            && (1..=256).contains(&s.len())
+            && crate::cli_identity::unmasked_id(s)
             && s.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b".-_:@".contains(&b))
+                .all(|b| b.is_ascii_alphanumeric() || b".-_:".contains(&b))
     });
-    let email = info["email"]
-        .as_str()
-        .map(str::trim)
-        .filter(|s| crate::cli_identity::valid_email(s) && !s.contains(['*', '…']));
-    if email.is_none() && !info["email"].is_null() {
-        return Some(unavailable);
-    }
     Some(Response {
         at,
         user: user.map(str::to_owned),
-        email: email.map(str::to_owned),
+        profile_arn: entry["input"]["profileArn"]
+            .as_str()
+            .filter(|arn| crate::cli_identity::valid_profile_arn(arn))
+            .map(str::to_owned),
     })
 }
 
@@ -144,7 +134,12 @@ fn read_window(window: &Path, responses: &mut Vec<Response>) -> Option<()> {
     Some(())
 }
 
-pub(super) fn email(logs: &Path, synced_ms: i64) -> Option<String> {
+pub(super) struct Usage {
+    pub user: String,
+    pub profile_arn: Option<String>,
+}
+
+pub(super) fn matched(logs: &Path, synced_ms: i64) -> Option<Usage> {
     let mut responses = Vec::new();
     let mut windows = 0;
     for (index, entry) in fs::read_dir(latest_session(logs)?).ok()?.enumerate() {
@@ -167,27 +162,28 @@ pub(super) fn email(logs: &Path, synced_ms: i64) -> Option<String> {
         }
     }
 
-    // A later response is a barrier even when it lacks an email. Never pick
-    // the last email seen across accounts or fall back to an older session.
+    // Only the newest sync can identify this record. Fail closed if windows
+    // disagree, a newer lookup failed or the local snapshot is out of date.
     let latest = responses.iter().max_by_key(|r| r.at)?;
     if latest.at.abs_diff(synced_ms) > SYNC_SKEW_MS {
         return None;
     }
     let user = latest.user.as_ref()?;
-    let mut email: Option<&str> = None;
-    for record in &responses {
-        if record.user.as_ref() != Some(user) {
-            if record.at.abs_diff(synced_ms) <= SYNC_SKEW_MS {
-                return None;
-            }
-            continue;
+    let mut profile_arn = latest.profile_arn.as_ref();
+    for response in responses
+        .iter()
+        .filter(|r| r.at.abs_diff(synced_ms) <= SYNC_SKEW_MS)
+    {
+        if response.user.as_ref() != Some(user) {
+            return None;
         }
-        if let Some(candidate) = record.email.as_deref() {
-            if email.is_some_and(|e| !e.eq_ignore_ascii_case(candidate)) {
-                return None;
-            }
-            email = Some(candidate);
+        // A user can switch profiles without switching accounts.
+        if response.profile_arn.as_ref() != profile_arn {
+            profile_arn = None;
         }
     }
-    email.map(str::to_owned)
+    Some(Usage {
+        user: user.clone(),
+        profile_arn: profile_arn.cloned(),
+    })
 }

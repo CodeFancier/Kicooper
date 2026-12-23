@@ -16,12 +16,15 @@ export type AccountUsage = {
   pools: { kind: "plan" | "bonus" | "addon"; used: number; limit: number | null; expires_in_days: number | null }[];
 };
 export type AppIdentity = {
-  state: "missing" | "signed_out" | "unknown" | "cached" | "usage_only";
-  profile_name: string | null;
-  email: string | null;
+  profile_name?: string | null;
   synced_ms?: number | null;
-  from_usage_log?: boolean;
-};
+  profile_match?: boolean | null;
+  cli_revision?: string | null;
+} & (
+  | { state: "identified"; account_label: string; email: null }
+  | { state: "cached"; email: string | null }
+  | { state: "missing" | "signed_out" | "unknown" | "usage_only"; email: null }
+);
 type Running = {
   usage: { total: Usage; endpoints: Record<string, Usage> };
   url: string; key_suffix: string; model: string | null; models: string[]; sandbox: boolean;
@@ -99,16 +102,25 @@ function initial(): Snapshot {
 let simulated = initial();
 
 export async function readAppIdentity(): Promise<AppIdentity> {
-  if (!demo) return invoke("proxy_app_identity");
+  if (!demo) {
+    const app = await invoke<AppIdentity>("proxy_app_identity");
+    // Only a short, per-run label may be rendered in place of an email.
+    if (app.state === "identified" && !/^[0-9a-f]{8}$/i.test(app.account_label))
+      return { state: "unknown", email: null };
+    return app;
+  }
   const mode = params.get("app");
   if (mode === "missing" || mode === "signed_out" || mode === "unknown")
     return { state: mode, email: null, profile_name: null };
   if (mode === "partial") return { state: "cached", email: null, profile_name: "Google" };
   const synced_ms = Date.now() - 3600000;
   if (mode === "usage_only") return { state: "usage_only", email: null, profile_name: null, synced_ms };
-  const other = mode === "other" || mode === "usage_log";
+  if (mode === "identified") return { state: "identified", account_label: "23AB1234", email: null, synced_ms,
+    cli_revision: simulated.revision, profile_match: true };
+  const other = mode === "other";
   return { state: "cached", email: other ? "work@example.com" : account.email,
-    profile_name: other ? "GitHub" : "Google", synced_ms, from_usage_log: mode === "usage_log" };
+    profile_name: other ? "GitHub" : "Google", synced_ms,
+    cli_revision: simulated.revision, profile_match: other ? false : null };
 }
 
 // Reopening the page during a slow CLI startup can reuse the in-flight query.

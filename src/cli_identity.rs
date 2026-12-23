@@ -40,6 +40,13 @@ impl Identity {
             || self.profile_id.is_some()
     }
 
+    /// For a local profile comparison only. A shared profile need not identify a person.
+    pub(crate) fn profile_arn(&self) -> Option<&str> {
+        self.profile_id
+            .as_deref()
+            .filter(|arn| valid_profile_arn(arn))
+    }
+
     pub(crate) async fn verify(&self, binary: &Path) -> crate::Checked<()> {
         if !self.identifiable() {
             return Err("CLI 未提供可核对的身份，请检查网络并重新登录");
@@ -173,6 +180,49 @@ pub(crate) fn valid_email(s: &str) -> bool {
             .is_some_and(|(user, host)| !user.is_empty() && !host.is_empty() && !host.contains('@'))
 }
 
+// Masked values shared across users cannot support even a display-only label.
+pub(crate) fn unmasked_id(id: &str) -> bool {
+    id.bytes()
+        .any(|b| b.is_ascii_alphanumeric() && !b.eq_ignore_ascii_case(&b'x'))
+        && !matches!(
+            id.to_ascii_lowercase().as_str(),
+            "redacted" | "masked" | "hidden" | "unknown" | "null" | "none" | "sensitiveinformation"
+        )
+}
+
+// The CLI can use opaque profile IDs for verification. Only a complete
+// CodeWhisperer profile ARN can be compared to a separate IDE record.
+pub(crate) fn valid_profile_arn(arn: &str) -> bool {
+    let Some((region, resource)) = arn
+        .strip_prefix("arn:aws:codewhisperer:")
+        .and_then(|s| s.split_once(':'))
+    else {
+        return false;
+    };
+    let Some((account, id)) = resource.split_once(":profile/") else {
+        return false;
+    };
+    let mut parts = region.split('-');
+    let area = parts.next().unwrap_or_default();
+    let direction = parts.next().unwrap_or_default();
+    let zone = parts.next().unwrap_or_default();
+    area.len() == 2
+        && area.bytes().all(|b| b.is_ascii_lowercase())
+        && !direction.is_empty()
+        && direction.bytes().all(|b| b.is_ascii_lowercase())
+        && !zone.is_empty()
+        && !zone.starts_with('0')
+        && zone.bytes().all(|b| b.is_ascii_digit())
+        && parts.next().is_none()
+        && account.len() == 12
+        && account.bytes().all(|b| b.is_ascii_digit())
+        && (1..=128).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+        && unmasked_id(id)
+}
+
 // Kiro CLI 3.13 can append a plain-text profile even with --format json.
 // Only accept that block, and keep its ARN for subsequent identity checks.
 fn split_profile(stdout: &str) -> Result<(&str, Option<&str>), &'static str> {
@@ -200,7 +250,7 @@ fn split_profile(stdout: &str) -> Result<(&str, Option<&str>), &'static str> {
     Ok((json, Some(arn)))
 }
 
-fn parse(stdout: &[u8]) -> Result<Option<Identity>, &'static str> {
+pub(crate) fn parse(stdout: &[u8]) -> Result<Option<Identity>, &'static str> {
     let (json, profile_arn) = split_profile(std::str::from_utf8(stdout).map_err(|_| INVALID)?)?;
     let root: Value = serde_json::from_str(json).map_err(|_| INVALID)?;
     let account = match root.get("account") {
@@ -402,9 +452,51 @@ mod tests {
             login.public_profile(),
             serde_json::json!({"provider":"IAM Identity Center","email":"test@example.org"})
         );
-        assert_eq!(login.profile_id.as_deref(), Some(arn));
+        assert_eq!(login.profile_arn(), Some(arn));
         assert_eq!(login, identity(&output.replace('\n', "\r\n")));
         assert_ne!(login, identity(&output.replace("EXAMPLE", "OTHER")));
+    }
+
+    #[test]
+    fn only_full_profile_arns_are_available_for_display_comparison() {
+        let arn = "arn:aws:codewhisperer:us-east-1:000000000000:profile/example";
+        let account =
+            r#"{"accountType":"SocialGoogle","provider":"Google","email":"test@example.org"}"#;
+        let login = identity(&format!("{account}\n\nProfile:\nGoogle\n{arn}\n"));
+        assert_eq!(login.profile_arn(), Some(arn));
+        assert_eq!(login.public_profile(), identity(account).public_profile());
+        assert!(!format!("{login:?}").contains(arn));
+        let nested = identity(&format!(
+            r#"{{"provider":"Google","profile":{{"arn":"{arn}"}}}}"#
+        ));
+        assert_eq!(nested.profile_arn(), Some(arn));
+        for doc in [
+            r#"{"provider":"Google","profileName":"Google"}"#,
+            r#"{"provider":"Google","profileId":"example"}"#,
+            r#"{"provider":"Google","profile":{"id":"example","name":"Google"}}"#,
+        ] {
+            assert_eq!(identity(doc).profile_arn(), None);
+        }
+        for bad in [
+            arn.replace("codewhisperer", "iam"),
+            arn.replace("us-east-1", "us-east"),
+            arn.replace("us-east-1", ""),
+            arn.replace("000000000000", "12345"),
+            arn.replace("000000000000", "************"),
+            arn.replace(":profile/", ":user/"),
+            arn.replace("example", ""),
+            arn.replace("example", "REDACTED"),
+            arn.replace("example", "xxxx"),
+            arn.replace("example", "ex***"),
+            format!("{arn}/other"),
+            format!("{arn}, {arn}"),
+            format!("{arn}?key=value"),
+        ] {
+            let doc = serde_json::json!({"provider":"Google","profileArn":bad});
+            let login = identity(&doc.to_string());
+            assert!(login.identifiable());
+            assert_eq!(login.profile_arn(), None);
+        }
     }
 
     #[test]

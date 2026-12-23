@@ -225,12 +225,23 @@ pub(crate) fn proxy_logs(log: State<'_, RuntimeLog>) -> std::collections::VecDeq
 
 // Independent of the CLI controller, including when CLI is missing or starting.
 #[tauri::command]
-pub(crate) async fn proxy_app_identity(app: tauri::AppHandle) -> Result<Value, &'static str> {
+pub(crate) async fn proxy_app_identity(
+    app: tauri::AppHandle,
+    state: State<'_, DesktopProxy>,
+) -> Result<Value, &'static str> {
     const UNAVAILABLE: &str = "无法读取 Kiro APP 账户记录";
     let config = app.path().config_dir().map_err(|_| UNAVAILABLE)?;
-    tauri::async_runtime::spawn_blocking(move || app_identity::read(&config))
-        .await
-        .map_err(|_| UNAVAILABLE)
+    // Don't delay the independent IDE read if a CLI scan is in flight.
+    let cli =
+        state.0.try_lock().ok().and_then(|controller| {
+            Some((controller.identity.clone()?, controller.revision.clone()))
+        });
+    tauri::async_runtime::spawn_blocking(move || {
+        let snapshot = cli.as_ref().map(|(id, revision)| (id, revision.as_str()));
+        app_identity::read_with_cli(&config, snapshot)
+    })
+    .await
+    .map_err(|_| UNAVAILABLE)
 }
 
 // Query on demand, outside the controller lock and the local HTTP API.
