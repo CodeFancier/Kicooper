@@ -97,7 +97,11 @@ Click the account below the proxy status or **查看 Kiro 账户** to open **Kir
 
 Kicooper checks the default IDE profile at startup, on window focus, when opening the account page and on manual refresh. The IDE can retain an old email after sign-out or an account change. **用量同步于** is the IDE usage snapshot time. The optional profile label comes from a separate file, so Kicooper only compares emails. Confirm the active login in Kiro if the record looks stale.
 
-The desktop app reads the IDE's local `state.vscdb` account metadata and recognized profile names under `Kiro/User/globalStorage` in `%APPDATA%` on Windows or `~/Library/Application Support` on macOS. It does not read IDE tokens, persist the account record, log it or serve it over HTTP. Custom data directories and changes to Kiro's storage format can make a record unavailable.
+Kicooper reads `state.vscdb` and recognized profile names under `Kiro/User/globalStorage` in `%APPDATA%` on Windows or `~/Library/Application Support` on macOS. Some versions, including Kiro 1.7.76, save only a usage snapshot and timestamp. When the account field is absent, Kicooper checks the last 512 KiB of each window's `exthost/kiro.kiroAgent/q-client.log` in the latest IDE session under `Kiro/logs`. It matches the newest successful usage response to the local sync time within five seconds. If the response omits the email, an earlier response from the same session can supply it only for the same user ID.
+
+**用量日志记录** identifies an email from that local log. **仅有本地用量记录** means the usage snapshot was readable but no email could be safely matched. Try opening the usage panel in Kiro and refreshing **Kiro 账户**. Redacted or conflicting records, custom data directories and storage format changes can prevent a match.
+
+This check makes no network requests and needs no IDE credentials. Kicooper does not persist the account record, write it to its runtime logs or serve it over HTTP. Raw IDE log entries and user IDs stay out of the WebView.
 
 ### Import into CC Switch
 

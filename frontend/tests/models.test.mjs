@@ -158,6 +158,38 @@ test("APP details distinguish differing, partial and unavailable records", async
   }
 });
 
+test("an APP usage timestamp alone provides a retry hint and never identifies an account", async t => {
+  const page = await preview(t, "?cli=missing&app=usage_only", "未找到 Kiro CLI");
+  assert.equal(await page.getByRole("switch").count(), 0);
+  await page.getByRole("button", { name: "查看 Kiro 账户", exact: true }).click();
+  const app = page.getByRole("region", { name: "Kiro APP" });
+  await app.getByText("仅有本地用量记录").waitFor();
+  await app.getByText(/用量同步于/).waitFor();
+  await app.getByText(/打开用量面板后重试/).waitFor();
+  assert.doesNotMatch(await app.innerText(), /@|已登录|无法读取/);
+  await capture(page, "kicooper-usage-only");
+  await page.goto(origin + "?app=usage_only");
+  await page.getByRole("button", { name: /dev@example.com.*CLI/ }).click();
+  await app.getByText("未找到账户邮箱").waitFor();
+  assert.doesNotMatch(await page.locator(".kp-body").innerText(), /邮箱相同|邮箱不同|无法核对/);
+});
+
+test("an email from an APP usage log is labeled as a local record, independent of the CLI", async t => {
+  const page = await preview(t, "?cli=missing&app=usage_log", "未找到 Kiro CLI");
+  assert.equal(await page.getByRole("switch").count(), 0);
+  assert.equal(await page.getByRole("button", { name: "用量查询" }).count(), 0);
+  await page.getByRole("button", { name: /work@example.com.*APP 记录/ }).click();
+  const app = page.getByRole("region", { name: "Kiro APP" });
+  await app.getByText("用量日志记录").waitFor();
+  await app.getByText("work@example.com").waitFor();
+  await page.getByText(/APP 记录可能滞后/).waitFor();
+  assert.doesNotMatch(await app.innerText(), /已登录|打开用量面板/);
+  await page.goto(origin + "?app=usage_log");
+  await page.getByRole("button", { name: /dev@example.com.*CLI/ }).click();
+  await page.getByText("APP 记录与 CLI 的邮箱不同。").waitFor();
+  await capture(page, "kicooper-usage-log");
+});
+
 test("APP reads refresh independently, discard stale responses and keep the running CLI proxy", async t => {
   const page = await browser.newPage({ reducedMotion: "reduce" });
   t.after(() => page.close());
