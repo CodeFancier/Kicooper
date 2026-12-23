@@ -1,5 +1,7 @@
 //! Display-only Kiro IDE metadata. The IDE can retain this snapshot after
 //! sign-out, so it must never authorize a proxy or stand in for CLI identity.
+mod usage_log;
+
 use rusqlite::{Connection, OpenFlags, OptionalExtension, limits::Limit};
 use serde_json::{Value, json};
 use std::{
@@ -102,6 +104,16 @@ pub fn read(config_dir: &Path) -> Value {
     };
     match record.kind.as_deref() {
         Some("null") => return empty("signed_out"),
+        // Kiro 1.7.76 stores the usage snapshot without userInfo. Only this
+        // shape can use the log. Never override an explicit null or a read error.
+        None if let Some(synced_ms) = record.synced_ms => {
+            let email = usage_log::email(&config_dir.join("Kiro/logs"), synced_ms);
+            return json!({
+                "state": if email.is_some() { "cached" } else { "usage_only" },
+                "from_usage_log": email.is_some(),
+                "email":email, "profile_name":profile_name(&storage), "synced_ms":synced_ms
+            });
+        }
         Some("object") => (),
         _ => return empty("unknown"),
     }
@@ -142,6 +154,165 @@ mod tests {
             [doc],
         )
         .unwrap();
+    }
+
+    // The 1.7.76 extension persists a usage timestamp but omits userInfo.
+    fn usage_snapshot(db: &Connection) -> i64 {
+        use chrono::{Local, TimeZone};
+        let synced = Local
+            .with_ymd_and_hms(2026, 9, 18, 14, 31, 56)
+            .unwrap()
+            .timestamp_millis()
+            + 123;
+        store(
+            db,
+            &json!({"kiro.resourceNotifications.usageState":{
+                "timestamp":synced, "usageBreakdowns":[{"resourceType":"CREDIT","currentUsage":1}]
+            }})
+            .to_string(),
+        );
+        synced
+    }
+
+    fn log_path(root: &Path, window: &str) -> PathBuf {
+        let dir = root
+            .join("Kiro/logs/20260918T143000")
+            .join(window)
+            .join("exthost/kiro.kiroAgent");
+        fs::create_dir_all(&dir).unwrap();
+        dir.join("q-client.log")
+    }
+
+    fn limits(time: &str, info: Value) -> String {
+        let event = json!({
+            "clientName":"CodeWhispererRuntimeClient","commandName":"GetUsageLimitsCommand",
+            "input":{"origin":"AI_EDITOR","profileArn":"private"},
+            "output":{"userInfo":info,"usageBreakdownList":[]},
+            "metadata":{"httpStatusCode":200,"requestId":"private"}
+        });
+        format!("2026-09-18 {time} [info] {event}\r\n")
+    }
+
+    #[test]
+    fn matches_the_local_sync_and_fills_in_only_the_same_users_email() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let (db, _) = database(&root);
+        let synced = usage_snapshot(&db);
+        let path = log_path(&root, "window1");
+        let earlier = limits(
+            "14:31:02.321",
+            json!({"userId":"private-A","email":"a@example.org"}),
+        );
+        let latest = limits("14:31:56.095", json!({"userId":"private-A"}));
+        let log = format!("{}\n{earlier}{latest}", "x".repeat(540_000));
+        fs::write(&path, &log).unwrap();
+        assert_eq!(
+            read(&root),
+            json!({
+                "state":"cached","from_usage_log":true,"email":"a@example.org",
+                "profile_name":null,"synced_ms":synced
+            })
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), log);
+        fs::write(
+            &path,
+            format!("{earlier}{}", latest.replace("private-A", "private-B")),
+        )
+        .unwrap();
+        assert_eq!(read(&root)["state"], "usage_only");
+        assert!(read(&root)["email"].is_null());
+        let current = limits(
+            "14:31:56.111",
+            json!({"userId":"private-B","email":"b@example.org"}),
+        );
+        fs::write(&path, format!("{earlier}{current}")).unwrap();
+        assert_eq!(read(&root)["email"], "b@example.org");
+        let (prefix, body) = current.split_once("[info] ").unwrap();
+        let request = r#"{"commandName":"GetUsageLimitsCommand","input":{"origin":"AI_EDITOR"}}"#;
+        let pretty =
+            serde_json::to_string_pretty(&serde_json::from_str::<Value>(body).unwrap()).unwrap();
+        fs::write(&path, format!("{prefix}{request}\n{prefix}{pretty}\n")).unwrap();
+        assert_eq!(read(&root)["email"], "b@example.org");
+        fs::write(log_path(&root, "window2"), latest).unwrap();
+        assert_eq!(read(&root)["state"], "usage_only");
+    }
+
+    #[test]
+    fn never_promotes_unrelated_old_or_redacted_events_to_an_account() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let (db, _) = database(&root);
+        let synced = usage_snapshot(&db);
+        let only = json!({"state":"usage_only","from_usage_log":false,"email":null,
+                          "profile_name":null,"synced_ms":synced});
+        assert_eq!(read(&root), only);
+        let path = log_path(&root, "window1");
+        let entry = limits(
+            "14:31:56.109",
+            json!({"email":"a@example.org","userId":"private"}),
+        );
+        let newer = entry.replace("14:31:56.109", "14:31:57.200");
+        for bad in [
+            entry.replace("14:31:56", "14:31:42"),
+            entry.replace("14:31:56", "14:32:04"),
+            entry.replace("GetUsageLimitsCommand", "ChatCommand"),
+            entry.replace("AI_EDITOR", "CLI"),
+            entry.replace("\"AI_EDITOR\"", "false"),
+            entry.replace("200", "403"),
+            entry.replace("a@example.org", "***SensitiveInformation***"),
+            entry.replace("a@example.org", "a***@example.org"),
+            entry.replace("userInfo", "unrelated"),
+            entry[23..].to_string(),
+            format!(
+                "{entry}{}",
+                newer.replace("\"httpStatusCode\":200", "\"httpStatusCode\":401")
+            ),
+            format!(
+                "{entry}{}",
+                newer.replace("a@example.org", "***SensitiveInformation***")
+            ),
+            format!("{entry}{}", entry.replace("a@example.org", "b@example.org")),
+            format!("{entry}{}", entry.replace("14:31:56", "14:32:24")),
+        ] {
+            fs::write(&path, bad).unwrap();
+            assert_eq!(read(&root), only);
+        }
+        fs::write(&path, &entry).unwrap();
+        fs::create_dir_all(root.join("Kiro/logs/20260918T143200")).unwrap();
+        assert_eq!(read(&root), only);
+    }
+
+    #[test]
+    fn explicit_logout_and_existing_database_identity_take_precedence_over_logs() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let (db, _) = database(&root);
+        let synced = usage_snapshot(&db);
+        fs::write(
+            log_path(&root, "window1"),
+            limits(
+                "14:31:56.005",
+                json!({"email":"a@example.org","userId":"private"}),
+            ),
+        )
+        .unwrap();
+        assert_eq!(read(&root)["email"], "a@example.org");
+        for info in [Value::Null, json!({"email":"db@example.org"})] {
+            store(
+                &db,
+                &json!({"userInfo":info,
+                "kiro.resourceNotifications.usageState":{"timestamp":synced}})
+                .to_string(),
+            );
+            let record = read(&root);
+            if info.is_null() {
+                assert_eq!(record, empty("signed_out"));
+            } else {
+                assert_eq!(record["email"], "db@example.org");
+                assert!(record.get("from_usage_log").is_none());
+            }
+        }
     }
 
     #[test]

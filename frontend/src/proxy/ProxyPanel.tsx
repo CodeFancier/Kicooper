@@ -456,13 +456,15 @@ function Events({data}:{data:Snapshot}) {
   </>;
 }
 
-const appLabels = { cached: "本地记录", missing: "未找到本地记录", signed_out: "无登录信息", unknown: "无法读取" };
+const appLabels = { cached: "本地记录", usage_only: "仅有本地用量记录", missing: "未找到本地记录",
+  signed_out: "无登录信息", unknown: "无法读取" };
 const cliLabels = { running: "代理使用中", ready: "已登录", missing: "未找到", signed_out: "等待登录",
   unknown: "无法确认", changed: "待确认" };
 
 function AccountDetails({ data, app, scanning }: { data?: Snapshot; app?: AppIdentity; scanning: boolean }) {
   const cli = data?.identity;
   const cached = app?.state === "cached";
+  const usageOnly = app?.state === "usage_only";
   let comparison = "";
   if (cli && cached && !scanning) {
     if (!cli.email || !app.email) comparison = "邮箱信息不完整，无法核对。";
@@ -481,15 +483,16 @@ function AccountDetails({ data, app, scanning }: { data?: Snapshot; app?: AppIde
     <section className="kp-identity" aria-label="Kiro APP" aria-live="polite">
       <div className="kp-between">
         <strong><AppWindow size={16}/>Kiro APP</strong>
-        <small>{app ? appLabels[app.state] : "检测中…"}</small>
+        <small>{!app ? "检测中…" : cached && app.from_usage_log ? "用量日志记录" : appLabels[app.state]}</small>
       </div>
-      {cached && <p>{app.email || "未提供邮箱"}
+      {(cached || usageOnly) && <p>{usageOnly ? "未找到账户邮箱" : app.email || "未提供邮箱"}
         <span className="kp-between">
           {app.profile_name && <small>本地配置 · {app.profile_name}</small>}
           {app.synced_ms != null && <small>用量同步于 {new Date(app.synced_ms).toLocaleString("zh-CN", {
             dateStyle: "short", timeStyle: "short", hour12: false })}</small>}
         </span>
       </p>}
+      {usageOnly && <small>可在 Kiro 中打开用量面板后重试。</small>}
     </section>
     <div className="kp-identity-note">
       {comparison && <p>{comparison}</p>}
