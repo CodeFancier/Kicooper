@@ -104,12 +104,22 @@ fn identifier(value: &Value) -> Option<&str> {
 }
 
 fn completion_credits(meta: &Value) -> Checked<Option<f64>> {
+    // Missing or null lists are optional. A malformed list can hide tool use
+    // and must fail the turn before a later completion can replace it.
+    fn optional_list(value: &Value) -> Checked<&[Value]> {
+        match value {
+            Value::Null => Ok(&[]),
+            Value::Array(items) => Ok(items),
+            _ => Err(INVALID),
+        }
+    }
+
     let mut total = None;
-    for summary in meta["promptTurnSummaries"].as_array().into_iter().flatten() {
-        if summary["usedTools"]
-            .as_array()
-            .is_some_and(|tools| !tools.is_empty())
-        {
+    for summary in optional_list(&meta["promptTurnSummaries"])? {
+        if !summary.is_object() {
+            return Err(INVALID);
+        }
+        if !optional_list(&summary["usedTools"])?.is_empty() {
             return Err(DENIED);
         }
         if matches!(summary["unit"].as_str(), Some("credit" | "credits"))
@@ -506,6 +516,30 @@ impl Session {
                 yield event;
             }
         }
+    }
+}
+
+#[test]
+fn completion_requires_well_formed_tool_metadata() {
+    for meta in [
+        json!({}),
+        json!({"promptTurnSummaries": null}),
+        json!({"promptTurnSummaries": []}),
+    ] {
+        assert_eq!(completion_credits(&meta), Ok(None));
+    }
+    let valid = json!({"promptTurnSummaries":[
+        {"unit":"credit","usage":0.25,"usedTools":null},
+        {"unit":"credit","usage":0.5,"usedTools":[]}
+    ]});
+    assert_eq!(completion_credits(&valid), Ok(Some(0.75)));
+    for summaries in [
+        json!({"usedTools":["read_file"]}),
+        json!([null]),
+        json!([{"unit":"credit","usage":1}, {"usedTools":"read_file"}]),
+    ] {
+        let meta = json!({"promptTurnSummaries":summaries});
+        assert_eq!(completion_credits(&meta), Err(INVALID));
     }
 }
 
