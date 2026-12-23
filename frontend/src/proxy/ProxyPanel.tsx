@@ -456,15 +456,23 @@ function Events({data}:{data:Snapshot}) {
   </>;
 }
 
-const appLabels = { cached: "本地记录", usage_only: "仅有本地用量记录", missing: "未找到本地记录",
+const appLabels = { cached: "本地记录", identified: "本地记录", usage_only: "仅有本地用量记录", missing: "未找到本地记录",
   signed_out: "无登录信息", unknown: "无法读取" };
 const cliLabels = { running: "代理使用中", ready: "已登录", missing: "未找到", signed_out: "等待登录",
   unknown: "无法确认", changed: "待确认" };
 
+function appIdentityLabel(app?: AppIdentity) {
+  if (app?.state === "identified") return "本次运行 · 账户 " + app.account_label;
+  return app?.state === "cached" ? app.email : null;
+}
+
 function AccountDetails({ data, app, scanning }: { data?: Snapshot; app?: AppIdentity; scanning: boolean }) {
   const cli = data?.identity;
   const cached = app?.state === "cached";
+  const identified = app?.state === "identified";
   const usageOnly = app?.state === "usage_only";
+  const profileMatch = cli && !scanning && (cached || identified)
+    && typeof app.cli_revision === "string" && app.cli_revision === data.revision ? app.profile_match : null;
   let comparison = "";
   if (cli && cached && !scanning) {
     if (!cli.email || !app.email) comparison = "邮箱信息不完整，无法核对。";
@@ -483,21 +491,26 @@ function AccountDetails({ data, app, scanning }: { data?: Snapshot; app?: AppIde
     <section className="kp-identity" aria-label="Kiro APP" aria-live="polite">
       <div className="kp-between">
         <strong><AppWindow size={16}/>Kiro APP</strong>
-        <small>{!app ? "检测中…" : cached && app.from_usage_log ? "用量日志记录" : appLabels[app.state]}</small>
+        <small>{app ? appLabels[app.state] : "检测中…"}</small>
       </div>
-      {(cached || usageOnly) && <p>{usageOnly ? "未找到账户邮箱" : app.email || "未提供邮箱"}
+      {(cached || usageOnly || identified) && <p>
+        {usageOnly ? "未找到账户邮箱" : appIdentityLabel(app) || "未提供邮箱"}
         <span className="kp-between">
           {app.profile_name && <small>本地配置 · {app.profile_name}</small>}
           {app.synced_ms != null && <small>用量同步于 {new Date(app.synced_ms).toLocaleString("zh-CN", {
             dateStyle: "short", timeStyle: "short", hour12: false })}</small>}
         </span>
       </p>}
-      {usageOnly && <small>可在 Kiro 中打开用量面板后重试。</small>}
+      {identified && <small>本地记录未提供邮箱。重启 Kicooper 后，账户编号会重置。</small>}
     </section>
     <div className="kp-identity-note">
       {comparison && <p>{comparison}</p>}
+      {typeof profileMatch === "boolean" && <>
+        <p>{cached && "APP 本地配置"}{profileMatch ? "与 CLI 使用相同 Profile" : "与 CLI 使用不同 Profile"}</p>
+        <small>仅凭 Profile 无法确认是否登录了同一账户。</small>
+      </>}
       <small>代理和用量查询使用 CLI 账户。</small>
-      {cached && <small>APP 记录可能滞后，请在 Kiro 中确认登录状态。</small>}
+      {(cached || identified) && <small>APP 记录可能滞后，请在 Kiro 中确认登录状态。</small>}
     </div>
     {data && data.state !== "missing" &&
       <div className="kp-field"><code>kiro-cli login</code><CopyAction name="复制命令" value="kiro-cli login"/></div>}
@@ -506,12 +519,14 @@ function AccountDetails({ data, app, scanning }: { data?: Snapshot; app?: AppIde
 }
 
 // APP scans run independently of CLI actions and never change the proxy's revision.
-function useAppIdentity() {
+function useAppIdentity(cliRevision?: string) {
   const [app, setApp] = useState<AppIdentity>();
   const seq = useRef(0);
-  const refreshApp = useCallback(async () => {
+  const retried = useRef<string | undefined>(undefined);
+  const load = useCallback(async (retryFor?: string) => {
     const ticket = ++seq.current;
-    setApp(undefined);
+    retried.current = retryFor;
+    if (!retryFor) setApp(undefined);
     try {
       const next = await readAppIdentity();
       if (ticket === seq.current) setApp(next);
@@ -519,6 +534,14 @@ function useAppIdentity() {
       if (ticket === seq.current) setApp({ state: "unknown", email: null, profile_name: null });
     }
   }, []);
+  const refreshApp = useCallback(() => load(), [load]);
+  // A busy CLI scan never delays APP details. If there is a profile to
+  // compare, refresh it once after the current CLI snapshot becomes available.
+  useEffect(() => {
+    if (cliRevision && app?.cli_revision !== undefined &&
+        app.cli_revision !== cliRevision && retried.current !== cliRevision)
+      void load(cliRevision);
+  }, [app, cliRevision, load]);
   useEffect(() => {
     void refreshApp();
     window.addEventListener("focus", refreshApp);
@@ -530,8 +553,12 @@ function useAppIdentity() {
 export function ProxyPanel() {
   const [view,setView]=useState<View>("home");
   const [data,setData]=useState<Snapshot>();
-  const {app,refreshApp}=useAppIdentity();
-  const [pending,setPending]=useState<Command>();
+  // Background status checks also hold the native CLI lock. Only foreground
+  // actions should disable controls or display a spinner.
+  const [inFlight,setInFlight]=useState<Command>();
+  const pending=inFlight==="status" ? undefined : inFlight;
+  const {app,refreshApp}=useAppIdentity(
+    view==="identity" && data?.identity && !inFlight ? data.revision : undefined);
   const [error,setError]=useState("");
   const [model,setModel]=useState(followCli);
   const [port,setPort]=useState(()=>localStorage.getItem("kp.port") || "8337");
@@ -545,7 +572,8 @@ export function ProxyPanel() {
   const execute=useCallback(async (action:Command)=>{
     const quiet=action==="status";
     if(lock.current)return;
-    if(!quiet){lock.current=true;setPending(action);setError("");}
+    if(!quiet){lock.current=true;setError("");}
+    setInFlight(action);
     const ticket=++seq.current;
     try {
       const next=await command(action,valid?Number(port):8337,current.current?.revision);
@@ -558,7 +586,10 @@ export function ProxyPanel() {
       current.current=next;setData(next);
     } catch(cause) {
       if(ticket===seq.current)setError(String(cause));
-    } finally {if(!quiet){lock.current=false;setPending(undefined);}}
+    } finally {
+      if(!quiet)lock.current=false;
+      if(ticket===seq.current)setInFlight(undefined);
+    }
   },[port,valid]);
 
   useEffect(()=>{
@@ -589,8 +620,7 @@ export function ProxyPanel() {
   const modelCount = modelIds.length ? modelIds.length + " 个模型" : "CLI 默认模型";
   const selectedModel = model === followCli ? cliLabel(data) : model;
   const isQuickConnect = connectionViews.some(id => id === view);
-  const identityLabel=data?.identity ? data.identity.email || data.identity.provider
-    : data && app?.state==="cached" ? app.email : null;
+  const identityLabel=data?.identity ? data.identity.email || data.identity.provider : data && appIdentityLabel(app);
   const connected=!!service;
   const canStart=data?.state==="ready"||data?.state==="changed";
   const toggleLabel=connected?"停止代理":"启动代理";

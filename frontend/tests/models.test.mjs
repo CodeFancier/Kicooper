@@ -136,6 +136,7 @@ test("the model count opens the CLI list and the account opens login details", a
   await page.getByRole("button", { name: /dev@example.com/ }).click();
   await page.getByRole("heading", { name: "Kiro 账户" }).waitFor();
   await page.getByText("APP 记录与 CLI 的邮箱相同。").waitFor();
+  assert.doesNotMatch(await page.locator(".kp-body").innerText(), /Profile/);
   assert.equal(await page.getByRole("combobox").count(), 0);
   await button("返回主页").click();
   await openQuickConnect(page);
@@ -160,6 +161,7 @@ test("APP records are visible without CLI access and never enable proxy or quota
     await app.getByText("GitHub").waitFor();
     await app.getByText(/同步于/).waitFor();
     await page.getByText(/APP 记录可能滞后/).waitFor();
+    assert.doesNotMatch(await page.locator(".kp-body").innerText(), /Profile/);
     assert.doesNotMatch(await page.getByRole("region", { name: "Kiro CLI" }).innerText(), /@/);
   }
 });
@@ -168,6 +170,8 @@ test("APP details distinguish differing, partial and unavailable records", async
   const page = await preview(t, "?app=other");
   await page.getByRole("button", { name: /dev@example.com.*CLI/ }).click();
   await page.getByText("APP 记录与 CLI 的邮箱不同。").waitFor();
+  await page.getByText("与 CLI 使用不同 Profile").waitFor();
+  await page.getByText(/仅凭 Profile 无法确认/).waitFor();
   await page.getByText(/代理和用量查询使用 CLI 账户/).waitFor();
   await capture(page, "kicooper-accounts");
   await page.setViewportSize({ width: 320, height: 480 });
@@ -185,15 +189,14 @@ test("APP details distinguish differing, partial and unavailable records", async
   }
 });
 
-test("an APP usage timestamp alone provides a retry hint and never identifies an account", async t => {
+test("an APP usage timestamp alone never identifies an account or promises a refresh will help", async t => {
   const page = await preview(t, "?cli=missing&app=usage_only", "未找到 Kiro CLI");
   assert.equal(await page.getByRole("switch").count(), 0);
   await page.getByRole("button", { name: "查看 Kiro 账户", exact: true }).click();
   const app = page.getByRole("region", { name: "Kiro APP" });
   await app.getByText("仅有本地用量记录").waitFor();
   await app.getByText(/用量同步于/).waitFor();
-  await app.getByText(/打开用量面板后重试/).waitFor();
-  assert.doesNotMatch(await app.innerText(), /@|已登录|无法读取/);
+  assert.doesNotMatch(await app.innerText(), /@|已登录|无法读取|重试/);
   await capture(page, "kicooper-usage-only");
   await page.goto(origin + "?app=usage_only");
   await page.getByRole("button", { name: /dev@example.com.*CLI/ }).click();
@@ -201,20 +204,75 @@ test("an APP usage timestamp alone provides a retry hint and never identifies an
   assert.doesNotMatch(await page.locator(".kp-body").innerText(), /邮箱相同|邮箱不同|无法核对/);
 });
 
-test("an email from an APP usage log is labeled as a local record, independent of the CLI", async t => {
-  const page = await preview(t, "?cli=missing&app=usage_log", "未找到 Kiro CLI");
+test("the APP label is scoped to the current run and never compared with the CLI email", async t => {
+  const page = await preview(t, "?cli=missing&app=identified", "未找到 Kiro CLI");
   assert.equal(await page.getByRole("switch").count(), 0);
   assert.equal(await page.getByRole("button", { name: "用量查询" }).count(), 0);
-  await page.getByRole("button", { name: /work@example.com.*APP 记录/ }).click();
+  await page.getByRole("button", { name: /账户 23AB1234.*APP 记录/ }).click();
   const app = page.getByRole("region", { name: "Kiro APP" });
-  await app.getByText("用量日志记录").waitFor();
-  await app.getByText("work@example.com").waitFor();
+  await app.getByText("本次运行 · 账户 23AB1234").waitFor();
+  await app.getByText(/本地记录未提供邮箱.*重启 Kicooper/).waitFor();
+  await app.getByText(/用量同步于/).waitFor();
   await page.getByText(/APP 记录可能滞后/).waitFor();
-  assert.doesNotMatch(await app.innerText(), /已登录|打开用量面板/);
-  await page.goto(origin + "?app=usage_log");
+  assert.doesNotMatch(await app.innerText(), /@|已登录|重试/);
+  assert.doesNotMatch(await page.locator(".kp-body").innerText(), /Profile/);
+  await page.goto(origin + "?app=identified");
   await page.getByRole("button", { name: /dev@example.com.*CLI/ }).click();
-  await page.getByText("APP 记录与 CLI 的邮箱不同。").waitFor();
-  await capture(page, "kicooper-usage-log");
+  await app.getByText("本次运行 · 账户 23AB1234").waitFor();
+  await page.getByText("与 CLI 使用相同 Profile").waitFor();
+  await page.getByText(/仅凭 Profile 无法确认/).waitFor();
+  assert.doesNotMatch(await page.locator(".kp-body").innerText(), /邮箱相同|邮箱不同|无法核对/);
+  assert.doesNotMatch(await page.evaluate(() => JSON.stringify(localStorage)), /23AB1234/);
+  await capture(page, "kicooper-identified");
+});
+
+test("APP details remain available during a CLI scan and profile results follow the CLI revision", async t => {
+  const page = await browser.newPage({ reducedMotion: "reduce" });
+  t.after(() => page.close());
+  page.setDefaultTimeout(6000);
+  await page.clock.install();
+  await page.addInitScript(() => {
+    window.isTauri = true;
+    window.revision = "initial";
+    window.busy = false;
+    window.appReads = 0;
+    window.__TAURI_INTERNALS__ = {
+      async invoke(command, args) {
+        if (command === "proxy_action") {
+          if (window.busy) await new Promise(resolve => { window.finishScan = resolve; });
+          if (args.action === "scan") window.revision = "switched";
+          return { state: "ready", revision: window.revision, identity: { email: "dev@example.com", provider: "Google" } };
+        }
+        if (command === "proxy_app_identity") {
+          window.appReads++;
+          return {
+            state: "identified", account_label: "23AB1234", email: null,
+            cli_revision: window.busy ? null : window.revision,
+            profile_match: window.busy ? null : window.revision === "initial",
+          };
+        }
+        throw new Error(command);
+      },
+    };
+  });
+  await page.goto(origin);
+  const open = page.getByRole("button", { name: /dev@example.com.*CLI/ });
+  await open.waitFor();
+  await page.evaluate(() => { window.busy = true; });
+  await page.clock.fastForward(3500);
+  await page.waitForFunction(() => !!window.finishScan);
+  await open.click();
+  const app = page.getByRole("region", { name: "Kiro APP" });
+  await app.getByText(/账户 23AB1234/).waitFor();
+  assert.doesNotMatch(await page.locator(".kp-body").innerText(), /Profile/);
+  const reads = await page.evaluate(() => window.appReads);
+  await page.evaluate(() => { window.busy = false; window.finishScan(); });
+  await page.getByText("与 CLI 使用相同 Profile").waitFor();
+  assert.equal(await page.evaluate(() => window.appReads), reads + 1);
+  await page.getByRole("button", { name: "重新检测" }).click();
+  await page.getByText("与 CLI 使用不同 Profile").waitFor();
+  assert.doesNotMatch(await page.locator(".kp-body").innerText(), /相同 Profile/);
+  assert.doesNotMatch(await app.innerText(), /@|已登录/);
 });
 
 test("APP reads refresh independently, discard stale responses and keep the running CLI proxy", async t => {
@@ -239,6 +297,7 @@ test("APP reads refresh independently, discard stale responses and keep the runn
           case 2: return new Promise(resolve => { window.finishRead = () => resolve({ ...record, email: "stale@example.com" }); });
           case 3: return { ...record, email: "new@example.com" };
           case 4: return record;
+          case 5: return { state: "identified", account_label: "private-id", email: null };
           default: throw "private error";
         }
       },
@@ -258,6 +317,10 @@ test("APP reads refresh independently, discard stale responses and keep the runn
   await page.getByText("APP 记录与 CLI 的邮箱相同。").waitFor();
   assert.doesNotMatch(await page.locator(".kp-body").innerText(), /登录方式相同|登录方式不同/);
   await refresh.click();
+  await app.getByText("无法读取").waitFor();
+  assert.doesNotMatch(await app.innerText(), /@|private-id/);
+  await refresh.click();
+  await page.waitForFunction(() => window.appReads === 6);
   await app.getByText("无法读取").waitFor();
   assert.doesNotMatch(await app.innerText(), /@|private error/);
   await page.getByRole("button", { name: "返回主页" }).click();

@@ -19,7 +19,7 @@ Local application  →  Kicooper proxy  →  Kiro CLI (ACP V3)
 
 - **Local proxy** — start and stop the service from the desktop app; no terminal needs to remain open.
 - **Model management** — discover, search, select, and copy available model IDs, or follow the CLI default (`kiro-default`).
-- **Kiro accounts** — compare the CLI email with the local Kiro IDE account record, even when the proxy is stopped.
+- **Kiro accounts** — view the CLI login and local IDE record side by side. Compare profiles or emails when available, even with the proxy stopped.
 - **Kiro account usage** — check your plan, credits used and remaining, and billing reset date even when the proxy is stopped.
 - **Request statistics** — compare request counts and percentages by model across both APIs or for one endpoint.
 - **Runtime logs** — review proxy events and request outcomes, filter by severity, and copy the visible entries.
@@ -95,15 +95,17 @@ You can enable automatic startup or change the port in Preferences. Startup chec
 
 ### Check your Kiro accounts
 
-Click the account below the proxy status or **查看 Kiro 账户** to open **Kiro 账户**. The **Kiro CLI** login determines which account the proxy and **用量查询** use. **Kiro APP** shows the email last recorded by the desktop IDE, even if the CLI is missing or signed out. Changing the IDE account alone does not switch or stop the proxy.
+Click the account below the proxy status or **查看 Kiro 账户** to open **Kiro 账户**. The proxy and **用量查询** use the **Kiro CLI** login. **Kiro APP** shows the last local IDE record, even if the CLI is missing or signed out. Changing the IDE login alone does not switch or stop the proxy.
 
-Kicooper checks the default IDE profile at startup, on window focus, when opening the account page and on manual refresh. The IDE can retain an old email after sign-out or an account change. **用量同步于** is the IDE usage snapshot time. The optional profile label comes from a separate file, so Kicooper only compares emails. Confirm the active login in Kiro if the record looks stale.
+Kicooper checks the default IDE profile at startup, on window focus, when opening the account page and on manual refresh. **用量同步于** shows the IDE usage snapshot time. Local records can outlast a sign-out or account change. Confirm the active login in Kiro if a record looks stale.
 
-Kicooper reads `state.vscdb` and recognized profile names under `Kiro/User/globalStorage` in `%APPDATA%` on Windows or `~/Library/Application Support` on macOS. Some versions, including Kiro 1.7.76, save only a usage snapshot and timestamp. When the account field is absent, Kicooper checks the last 512 KiB of each window's `exthost/kiro.kiroAgent/q-client.log` in the latest IDE session under `Kiro/logs`. It matches the newest successful usage response to the local sync time within five seconds. If the response omits the email, an earlier response from the same session can supply it only for the same user ID.
+Kicooper reads `state.vscdb` and `profile.json` under `Kiro/User/globalStorage` in `%APPDATA%` on Windows or `~/Library/Application Support` on macOS.
 
-**用量日志记录** identifies an email from that local log. **仅有本地用量记录** means the usage snapshot was readable but no email could be safely matched. Try opening the usage panel in Kiro and refreshing **Kiro 账户**. Redacted or conflicting records, custom data directories and storage format changes can prevent a match.
+- **Email** comes only from the IDE database. Kiro 1.7.76 can omit the account field and redact emails in logs. Kicooper never copies the CLI email into the APP record.
+- **本次运行 · 账户** is a temporary label for distinguishing IDE accounts until Kicooper quits. When the database has only a usage snapshot, Kicooper checks the last 512 KiB of each window's `exthost/kiro.kiroAgent/q-client.log` in the latest session under `Kiro/logs`. The newest successful usage response must be within five seconds of the snapshot, with an unambiguous user ID across windows. Otherwise the panel shows **仅有本地用量记录**.
+- **与 CLI 使用相同 Profile** means the full profile ARN in the IDE configuration matches the one reported by `kiro-cli whoami`. On versions that save only usage, the corresponding IDE request must also agree with the configuration. A shared profile can have multiple users. The comparison cannot establish whether the same person is signed in.
 
-This check makes no network requests and needs no IDE credentials. Kicooper does not persist the account record, write it to its runtime logs or serve it over HTTP. Raw IDE log entries and user IDs stay out of the WebView.
+The IDE check makes no network requests and needs no IDE credentials. Kicooper does not persist the account record, write it to runtime logs or serve it over HTTP. Raw IDE log entries, user IDs, team names and profile ARNs stay out of the WebView.
 
 ### Import into CC Switch
 
