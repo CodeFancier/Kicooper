@@ -98,7 +98,9 @@ fn find_binary(dirs: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
         .find(|file| executable(file))
 }
 
-pub fn locate() -> Option<PathBuf> {
+/// Only standard installation directories may receive a browser access
+/// token. Do not send it to an executable discovered through an arbitrary PATH.
+pub fn installed() -> Option<PathBuf> {
     let mut dirs = Vec::new();
     #[cfg(windows)]
     for var in ["LOCALAPPDATA", "ProgramFiles", "ProgramFiles(x86)"] {
@@ -113,10 +115,11 @@ pub fn locate() -> Option<PathBuf> {
         }
         dirs.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
     }
-    if let Some(path) = env::var_os("PATH") {
-        dirs.extend(env::split_paths(&path));
-    }
     find_binary(dirs)
+}
+
+pub fn locate() -> Option<PathBuf> {
+    installed().or_else(|| find_binary(env::split_paths(&env::var_os("PATH")?)))
 }
 
 // whoami and ACP must resolve the same login. Pass through only OS paths and

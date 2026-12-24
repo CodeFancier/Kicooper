@@ -59,14 +59,16 @@ Double-click the [built app](docs/development.md#find-the-app), then click its i
 
 ### Choose how to connect to Kiro
 
-| | Kiro CLI (recommended) | Kiro APP (experimental) |
-| --- | --- | --- |
-| What you need | [Kiro CLI](https://kiro.dev/cli/) 3.9.0 or later | A signed-in local Kiro IDE window. No CLI required. |
-| Requests | Run automatically | Review each prompt in Kiro |
-| Choose a model | Click **模型** or keep the CLI default | Change the model in Kiro |
-| Check remaining credits | Open **用量查询** | Check the IDE |
+| | Kiro CLI (recommended) | Kicooper login (experimental) | Kiro APP (experimental) |
+| --- | --- | --- | --- |
+| What you need | [Kiro CLI](https://kiro.dev/cli/) 3.9.0 or later, signed in | IAM Identity Center and Kiro CLI 3.9.0 or later, even if signed out | A signed-in Kiro IDE window. No CLI required. |
+| Requests | Run automatically | Run automatically | Review each prompt in Kiro |
+| Choose a model | Click **模型** | Click **模型** | Change the model in Kiro |
+| Check remaining credits | Open **用量查询** | Open **用量查询** while running | Check the IDE |
 
 **Kiro CLI** — On Windows, install the [native CLI](https://kiro.dev/docs/getting-started/installation/). Run `kiro-cli login` if signed out. Check the account on the dashboard and turn on the proxy switch.
+
+**Kicooper login** — Open **Kiro 账户 → Kicooper 登录** and [authorize in your browser](docs/accounts.md#sign-in-from-kicooper-experimental). Confirm your Profile, then click **使用此账户启动代理**.
 
 **Kiro APP** — [Follow the pairing guide](docs/kiro-app.md) in a dedicated empty window. Kiro can read files, run tools and save conversations. Disable auto-approval, MCP and hooks before pairing. Reject tool requests.
 
@@ -89,7 +91,7 @@ Share the key only with trusted local apps. [Update your client key](#faq) after
 
 | Open | What you can do |
 | --- | --- |
-| **Kiro 账户** | Click the account under the status to [compare the CLI login and IDE record](docs/accounts.md). |
+| **Kiro 账户** | Click the account under the status to [sign in or review your accounts](docs/accounts.md). |
 | **用量查询** | Filter requests by API and see which models you used most. |
 | **运行日志** | Filter by severity, pause refresh or copy the visible entries, even with the proxy stopped. |
 | **偏好设置** | Start the CLI proxy automatically when Kicooper opens. |
@@ -119,7 +121,7 @@ Each prompt starts a fresh conversation. Include any text history you need. The 
 
 - **Why did my key stop working?** Stopping the proxy invalidates its key. Copy the new key into your client or repeat the CC Switch import and activate the new entry.
 - **How do I change the port?** Turn off the dashboard switch, open **偏好设置 → 本机端口** and choose an available port from 1024 to 65535. Restart the proxy and update your client.
-- **Which account is active?** The CLI and IDE have separate logins. [Check the account labels](docs/accounts.md#which-account-is-active).
+- **Which account is active?** Kicooper, the CLI and the IDE have separate logins. [Check the account labels](docs/accounts.md#which-account-is-active).
 - **Do I need to rebuild each time?** No. [Open the existing app](#open-kicooper) between updates.
 - **What if the build fails?** See [build troubleshooting](docs/development.md#troubleshooting).
 - **How do I run the app from source while editing it?** Follow the [development guide](docs/development.md#run-in-development).

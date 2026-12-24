@@ -329,6 +329,223 @@ test("APP reads refresh independently, discard stale responses and keep the runn
   assert.doesNotMatch(await page.evaluate(() => JSON.stringify(localStorage)), /example.com/);
 });
 
+test("browser login demo is available without CLI, but starting requires installation", async t => {
+  const page = await preview(t, "?cli=missing&app=missing", "未找到 Kiro CLI");
+  const button = name => page.getByRole("button", { name, exact: true });
+  await button("Kicooper 登录").click();
+  await button("在浏览器中登录").click();
+  const dialog = page.getByRole("dialog", { name: "Kicooper 登录" });
+  await dialog.getByText(/IAM Identity Center/).waitFor();
+  await page.setViewportSize({width:320, height:480});
+  await page.emulateMedia({colorScheme:"dark"});
+  assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth));
+  await capture(page, "browser-compact");
+  await button("继续到浏览器").click();
+  await dialog.getByText("DEMO-1234").waitFor();
+  await dialog.getByRole("radio", {name:/Engineering/}).check();
+  await button("使用此 Profile").click();
+  await page.getByText(/启动需要安装 Kiro CLI 3.9/).waitFor();
+  assert.ok(await button("使用此账户启动代理").isDisabled());
+  assert.ok(!(await page.content()).includes("DEMO-1234"));
+});
+
+async function browserDesktop(t) {
+  const page = await browser.newPage({ viewport: { width: 440, height: 600 }, reducedMotion: "reduce" });
+  t.after(() => page.close());
+  page.setDefaultTimeout(6000);
+  await page.clock.install();
+  await page.addInitScript(() => {
+    window.isTauri = true;
+    localStorage.setItem("kp.auto", "on");
+    window.logins = [];
+    window.actions = [];
+    window.revision = "initial";
+    const profiles = [{ name: "Engineering", region: "us-east-1" }, { name: "Design", region: "eu-west-1" }];
+    window.__TAURI_INTERNALS__ = {
+      async invoke(command, args) {
+        if (command === "proxy_app_identity") return { state: "missing", email: null };
+        if (command === "browser_login") {
+          window.logins.push(args);
+          if (args.action === "begin") {
+            if (window.deferBegin) await new Promise(resolve => { window.releaseBegin = resolve; });
+            return { id: args.id, code: window.code ?? "TEST-CODE", expires_in: window.expiry ?? 300, opened: false };
+          }
+          if (args.action === "poll") {
+            if (window.deferPoll) await new Promise(resolve => { window.releasePoll = resolve; });
+            if (window.loginError) throw window.loginError;
+            if (!window.singleProfile) return window.approved ? { state: "profiles", profiles } : { state: "pending" };
+          }
+          if (args.action === "select" || args.action === "poll") {
+            const profile = profiles[args.index ?? 0];
+            window.saved = { email: null, profile: profile.name, region: profile.region };
+            window.revision = "saved";
+            return { state: "done" };
+          }
+          return;
+        }
+        if (command === "proxy_account_usage" && window.running && args.revision === "active")
+          return { plan: "KIRO ENTERPRISE", pools: [] };
+        if (command !== "proxy_action") throw new Error(command);
+        const { action, revision } = args;
+        if (!["status", "scan"].includes(action)) window.actions.push([action, revision]);
+        if (action === "start_browser") {
+          window.running = true;
+          window.revision = "active";
+        } else if (action === "stop") {
+          window.running = false;
+          window.revision = "stopped";
+        } else if (action === "forget_browser") {
+          window.saved = null;
+          window.revision = "removed";
+        }
+        return {
+          state: window.running ? "running" : "signed_out", cli_state: "signed_out", identity: null,
+          source: window.running ? "browser" : "cli", revision: window.revision, browser: window.saved, browser_error: window.vaultError,
+          service: window.running ? { url: "http://127.0.0.1:8337", key_suffix: "1234", models: ["kiro-default"],
+            model: null, sandbox: true, recent: [], usage: { total: { requests: 0, model_requests: {} }, endpoints: {} } } : null,
+        };
+      },
+    };
+  });
+  await page.goto(origin);
+  await page.getByRole("button", { name: "Kicooper 登录", exact: true }).click();
+  await page.getByRole("button", { name: "在浏览器中登录" }).click();
+  return page;
+}
+
+test("browser login verifies the device, selects a Profile and starts only on explicit request", async t => {
+  const page = await browserDesktop(t);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const dialog = page.getByRole("dialog", { name: "Kicooper 登录" });
+  const begin = button("继续到浏览器");
+  await dialog.getByText(/美国和欧洲区域.*系统凭据库/).waitFor();
+  await capture(page, "browser-login");
+  const url = page.getByLabel("起始网址");
+  const region = page.getByLabel("SSO 区域");
+  await url.fill("https://test.awsapps.com/start");
+  for (const invalid of ["US-EAST-1", "us-gov-west-1", "cn-north-1"]) {
+    await region.fill(invalid);
+    assert.ok(await begin.isDisabled());
+  }
+  await region.fill("us-east-1");
+  for (const invalid of ["http://test.awsapps.com/start", "https://test.awsapps.com:443/start",
+    "https://user@test.awsapps.com/start", "https://test.awsapps.com/start?x=y"]) {
+    await url.fill(invalid);
+    assert.ok(await begin.isDisabled());
+  }
+  await url.fill("https://test.awsapps.com/start#/");
+  assert.deepEqual(await page.evaluate(() => window.logins), []);
+  await begin.click();
+  await dialog.getByText("TEST-CODE").waitFor();
+  await dialog.getByText(/核对浏览器中的设备码/).waitFor();
+  await capture(page, "browser-code");
+  await button("打开浏览器").click();
+  await page.clock.fastForward(2600);
+  await page.waitForFunction(() => window.logins.some(item => item.action === "poll"));
+  await page.evaluate(() => { window.approved = true; });
+  await page.clock.fastForward(2600);
+  await dialog.getByRole("radio", { name: /Design/ }).waitFor();
+  assert.ok(await button("使用此 Profile").isDisabled());
+  assert.doesNotMatch(await page.content(), /TEST-CODE/);
+  await dialog.getByRole("radio", { name: /Design/ }).check();
+  await capture(page, "browser-profiles");
+  await button("使用此 Profile").click();
+  await button("使用此账户启动代理").waitFor();
+  await page.getByText("Design").waitFor();
+  await capture(page, "browser-account");
+  const logins = await page.evaluate(() => window.logins);
+  const {id} = logins[0];
+  assert.match(id, /^[a-f0-9-]{36}$/);
+  assert.deepEqual(logins[0], {action: "begin", id, startUrl: "https://test.awsapps.com/start#/", region: "us-east-1"});
+  assert.ok(logins.some(item => item.action === "open" && item.id === id));
+  assert.deepEqual(logins.at(-1), {action: "select", id, index: 1});
+  assert.deepEqual(await page.evaluate(() => window.actions), []);
+  const storage = await page.evaluate(() => JSON.stringify([localStorage, sessionStorage]));
+  assert.doesNotMatch(storage, /TEST-CODE|awsapps/);
+  assert.ok(!storage.includes(id) && !(await page.content()).includes(id));
+  await button("使用此账户启动代理").click();
+  await page.getByRole("button", {name: /Design.*Kicooper/}).waitFor();
+  await capture(page, "browser-running");
+  await button("用量查询").click();
+  await page.getByRole("region", {name:"Kicooper 登录账户用量"}).getByText("KIRO ENTERPRISE").waitFor();
+  await button("返回主页").click();
+  await page.getByTitle("Kiro 账户").click();
+  await page.getByRole("region", {name:"Kicooper 登录"}).getByText("代理使用中").waitFor();
+  assert.equal(await button("移除账户").count(), 0);
+  await button("返回主页").click();
+  await page.getByRole("switch", { name: "停止代理" }).click();
+  await button("使用此账户启动代理").waitFor();
+  await page.getByTitle("Kiro 账户").click();
+  await button("移除账户").click();
+  await button("确认移除").click();
+  await button("在浏览器中登录").waitFor();
+  assert.deepEqual(await page.evaluate(() => window.actions),
+    [["start_browser", "saved"], ["stop", "active"], ["forget_browser", "stopped"]]);
+});
+
+test("browser login cancels on escape, expiry and a late begin response", async t => {
+  const page = await browserDesktop(t);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const begin = async () => {
+    await page.getByLabel("起始网址").fill("https://test.awsapps.com/start");
+    await page.getByLabel("SSO 区域").fill("us-west-2");
+    await button("继续到浏览器").click();
+  };
+  await page.evaluate(() => { window.deferBegin = true; });
+  await begin();
+  await page.waitForFunction(() => !!window.releaseBegin);
+  await button("取消登录").click();
+  await page.waitForFunction(() => window.logins.at(-1).action === "cancel");
+  assert.ok(await page.evaluate(() => window.logins.at(-1).id === window.logins[0].id));
+  await page.evaluate(() => { window.releaseBegin(); window.deferBegin = false; window.expiry = 10; });
+  await button("在浏览器中登录").click();
+  await begin();
+  await page.getByText("TEST-CODE").waitFor();
+  await page.clock.fastForward(10100);
+  await page.getByText(/设备码已过期/).waitFor();
+  assert.doesNotMatch(await page.content(), /TEST-CODE/);
+  await page.setViewportSize({width:320, height:480});
+  await page.evaluate(() => { window.deferPoll = true; window.expiry = 300; window.code = "ABCD".repeat(32); });
+  await begin();
+  const code = page.getByText("ABCD".repeat(32));
+  assert.ok(await code.evaluate(el => el.scrollWidth <= el.clientWidth));
+  await page.clock.fastForward(2600);
+  await page.waitForFunction(() => !!window.releasePoll);
+  await page.keyboard.press("Escape");
+  await button("在浏览器中登录").waitFor();
+  await page.evaluate(() => { window.approved = true; window.releasePoll(); });
+  assert.equal(await page.getByRole("dialog").count(), 0);
+  assert.equal(await page.evaluate(() => window.logins.filter(item => item.action === "cancel").length), 3);
+  assert.deepEqual(await page.evaluate(() => window.actions), []);
+});
+
+test("browser login retries after a denial, handles a single Profile and a vault error", async t => {
+  const page = await browserDesktop(t);
+  const button = name => page.getByRole("button", { name, exact: true });
+  await page.getByLabel("SSO 区域").fill("us-east-1");
+  await page.evaluate(() => { window.loginError = "用户已拒绝授权"; });
+  const attempt = async () => {
+    await page.getByLabel("起始网址").fill("https://test.awsapps.com/start");
+    await button("继续到浏览器").click();
+    await page.getByText("TEST-CODE").waitFor();
+    await page.clock.fastForward(2600);
+  };
+  await attempt();
+  await page.getByText("用户已拒绝授权").waitFor();
+  assert.doesNotMatch(await page.content(), /TEST-CODE/);
+  await page.evaluate(() => { window.loginError = null; window.singleProfile = true; });
+  await attempt();
+  await button("使用此账户启动代理").waitFor();
+  assert.ok(await page.evaluate(() => window.logins.every(item => item.action !== "select")));
+  await page.evaluate(() => { window.saved = null; window.vaultError = "无法读取凭据库"; });
+  await button("重新检测").click();
+  await page.getByText(/无法读取凭据库/).waitFor();
+  assert.equal(await button("使用此账户启动代理").count(), 0);
+  await button("移除账户").click();
+  await button("取消").click();
+  assert.deepEqual(await page.evaluate(() => window.actions), []);
+});
+
 const pairingCode = "KCP1:49999:" + "a".repeat(32) + ":" + "b".repeat(32);
 
 async function openAppSetup(page) {

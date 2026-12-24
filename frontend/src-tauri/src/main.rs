@@ -13,6 +13,7 @@ fn main() {
             tray::hide_proxy,
             tray::quit_proxy,
             proxy::proxy_action,
+            proxy::login::browser_login,
             proxy::save_kiro_extension,
             proxy::proxy_app_identity,
             proxy::proxy_account_usage,
