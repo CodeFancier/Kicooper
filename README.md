@@ -2,17 +2,18 @@
   <img src="docs/kicooper-logo-transparent.png" width="100" alt="Kicooper logo">
 </p>
 <h1 align="center">Kicooper</h1>
-<p align="center">A lightweight desktop bridge from Kiro CLI to local AI applications.</p>
+<p align="center">A desktop bridge from Kiro to local AI applications.</p>
 <p align="center">
   <a href="#features">Features</a> ·
   <a href="#quick-start">Quick Start</a> ·
   <a href="#local-api">Local API</a>
 </p>
 
-Kicooper runs in the system tray on Windows and the menu bar on macOS. It uses your existing Kiro CLI login to expose a local API in OpenAI Responses and Anthropic Messages formats.
+Kicooper runs in the system tray on Windows and the menu bar on macOS. It exposes OpenAI Responses and Anthropic Messages on loopback. Choose the default Kiro CLI backend or [pair an existing Kiro IDE window](#use-the-kiro-app-account-experimental) for supervised requests without a CLI login.
 
 ```text
 Local application  →  Kicooper proxy  →  Kiro CLI (ACP V3)
+                                    or  Kiro IDE (paired extension)
 ```
 
 ## Features
@@ -40,9 +41,12 @@ Local application  →  Kicooper proxy  →  Kiro CLI (ACP V3)
 
 ### Prerequisites
 
-Install [Git](https://git-scm.com/downloads), [Node.js](https://nodejs.org/en/download) (24.x recommended, with npm), [stable Rust](https://rustup.rs/), and [Kiro CLI](https://kiro.dev/cli/) 3.9.0 or later for [ACP V3 workspace trust](https://kiro.dev/docs/cli/v3/acp-migration/). Run `kiro-cli login` if you’re signed out.
+To build from source, install [Git](https://git-scm.com/downloads), [Node.js](https://nodejs.org/en/download) (24.x recommended, with npm) and [stable Rust](https://rustup.rs/). The desktop build packages the IDE extension locally. Node is also used by the Rust integration tests.
 
-- **Windows 11** — Use the [native Kiro CLI](https://kiro.dev/docs/getting-started/installation/) and Rust MSVC. Install the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/#windows) including C++ Build Tools with the **Desktop development with C++** workload, Windows SDK, and WebView2.
+- **CLI mode** requires [Kiro CLI](https://kiro.dev/cli/) 3.9.0 or later for [ACP V3 workspace trust](https://kiro.dev/docs/cli/v3/acp-migration/). Run `kiro-cli login` if you’re signed out.
+- **APP mode** requires a signed-in local Kiro IDE with the session commands and v2 transcript format described below.
+
+- **Windows 11** — Use Rust MSVC and, for CLI mode, the [native Kiro CLI](https://kiro.dev/docs/getting-started/installation/). Install the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/#windows) including C++ Build Tools with the **Desktop development with C++** workload, Windows SDK, and WebView2.
 - **macOS** — Install the Xcode command line tools with `xcode-select --install`.
 
 ### First build
@@ -94,19 +98,35 @@ Keep the terminal open while developing.
 
 ## Usage
 
-1. Open Kicooper from the tray or menu bar, verify your Kiro CLI account, and start the proxy.
+1. Open Kicooper from the tray or menu bar, then start the CLI proxy with the switch or [pair Kiro APP](#use-the-kiro-app-account-experimental).
 2. Copy the address and API key from the dashboard. The default address is `http://127.0.0.1:8337`. The eye button reveals the key, and the copy button works even when the key is masked.
-3. Click the **模型** row to choose a model or follow the CLI default. Open **快速接入** and select **Responses** or **Messages** for curl examples. Set `KICOOPER_API_KEY` in your shell to the copied key before running an example.
+3. In CLI mode, click **模型** to choose a model or follow the CLI default. APP mode follows the IDE model. Open **快速接入** and select **Responses** or **Messages** for curl examples. Set `KICOOPER_API_KEY` in your shell to the copied key before running an example.
 
 The bottom shortcuts open single-turn chat (**单轮对话**), usage (**用量查询**) and runtime logs (**运行日志**). Logs remain available when the proxy is stopped.
 
 Closing the window or clicking **−** keeps the proxy running. Click **退出** in the top right to quit Kicooper and stop the proxy. To stop only the proxy, use the dashboard switch. Stopping the proxy invalidates the key. Each start generates a new key, so update your client after restarting.
 
-You can enable automatic startup or change the port in Preferences. Startup checks the login and model list without generating a response. Inference requests may consume your Kiro quota.
+You can enable automatic CLI startup or change the port in Preferences. Startup checks the login and model list without generating a response. Inference requests may consume your Kiro quota.
+
+### Use the Kiro APP account (experimental)
+
+1. Stop any running proxy. Click the account row on the dashboard, open **Kiro APP → 使用 APP 启动代理** and click **保存 Kiro 扩展**. In Kiro, use **Extensions → Install from VSIX…** to install the saved `Kicooper-Bridge-*.vsix` from Downloads.
+2. Check your active login and model in Kiro. Disable auto-approval, MCP and hooks. Use a dedicated local window with no open files and either no folder or one empty folder. Remote windows are unsupported.
+3. Run **Kicooper: 连接本机代理** from the Kiro command palette. Review the warning and copy the single-use code. Within two minutes, paste it into Kicooper and choose **配对并启动**. Pair only with an extension you installed yourself. Keep the code private.
+4. Try **单轮对话** with a short text question. Inspect and approve each prompt in Kiro. Reject any tool requests. Once Kiro finishes, the proxy returns the final text. Approved requests can consume IDE credits and be saved in Kiro history.
+5. Stop the proxy or run **Kicooper: 断开连接**. Closing the connection discards outstanding replies. Manually stop any already submitted turn in the IDE if necessary. A new session requires a new pairing code.
+
+**Security and compatibility.** Use only trusted local clients. Kiro runs with its existing permissions and may read files or execute tools. The extension cannot sandbox or reverse those actions. It rejects replies containing tool activity. Keep the CLI backend for unattended use.
+
+The paired window runs the model using its own Kiro login. The local account record is a change detector and can lag behind the actual login. Kicooper requires an identifiable record and checks it before forwarding a prompt, again after approval and before returning text. A change or unreadable record closes the bridge. There is no automatic fallback to the CLI. If needed, sync usage in Kiro and refresh **Kiro 账户** before pairing.
+
+The extension uses version-dependent [IDE session commands](https://github.com/kirodotdev/Kiro/issues/12806) to create one fresh session per request. It reads only the new session's `~/.kiro/sessions/<workspace>/sess_<id>/messages.jsonl` for a matching completed turn. Unknown formats, missing records, multiple turns and transcripts over 4 MiB fail closed. The connection stays on loopback. Kiro handles the network request and its own credentials.
+
+APP mode advertises only `kiro-default`, accepts one plain-text prompt at a time (up to 64 KiB including history) and waits up to 270 seconds for confirmation and completion. SSE returns the completed answer in one text event. **用量查询** shows local statistics only. Check IDE credits in Kiro.
 
 ### Check your Kiro accounts
 
-Click the account below the proxy status or **查看 Kiro 账户** to open **Kiro 账户**. The proxy and **用量查询** use the **Kiro CLI** login. **Kiro APP** shows the last local IDE record, even if the CLI is missing or signed out. Changing the IDE login alone does not switch or stop the proxy.
+Click the account below the proxy status or **查看 Kiro 账户** to open **Kiro 账户**. In CLI mode the proxy and **用量查询** use the **Kiro CLI** login. **Kiro APP** shows the last local IDE record, even if the CLI is missing or signed out. Changing the IDE login alone does not switch or stop a CLI proxy.
 
 Kicooper checks the default IDE profile at startup, on window focus, when opening the account page and on manual refresh. **用量同步于** shows the IDE usage snapshot time. Local records can outlast a sign-out or account change. Confirm the active login in Kiro if a record looks stale.
 
@@ -123,13 +143,13 @@ The IDE check makes no network requests and needs no IDE credentials. Kicooper d
 Install [CC Switch](https://github.com/farion1231/cc-switch) on the same computer. Start the proxy in the Kicooper desktop app and open **快速接入**. Under **CC Switch**, select **Claude Code** or **Codex**, then click **导入到 CC Switch**. Review the local address and confirm the import in CC Switch. Activate the new provider and restart the client.
 
 - **Claude Code** uses the proxy root. Leave **在 Claude Code 中选择** selected to enable gateway discovery without pinning a model. Run `/model` and pick a Kiro model marked **From gateway**, or use `claude --model <Kiro ID>`. An optional selection during import sets just the initial model. It leaves the Haiku, Sonnet, Opus and Fable aliases unset.
-- **Codex** uses the `/v1` base and the selected model. Choose `kiro-default` to follow Kiro CLI.
+- **Codex** uses the `/v1` base and the selected model. Choose `kiro-default` to follow the active backend.
 
 If you used an older import that pinned every Claude tier, import again and activate the new entry. The desktop app sends the temporary key via the registered `ccswitch://` handler. Update the key after restarting the proxy.
 
 CC Switch 4.0.10 or later downloads the Kicooper logo from GitHub during import and saves it as the provider icon. If the download fails, CC Switch displays the initial **K**.
 
-The gateway lists the models available to the signed-in Kiro CLI. On Anthropic discovery requests, a model ID without `claude` gets a `claude-kicooper-` prefix so the picker can display it under its original name. Messages requests resolve the ID back to the advertised Kiro model. Built-in Claude names are matched by family and version, allowing dots, hyphens and date suffixes. If a built-in name has no unique match, the proxy uses the Kiro CLI default. Check **用量查询** for the resolved model.
+In CLI mode the gateway lists the models available to the signed-in Kiro CLI. On Anthropic discovery requests, a model ID without `claude` gets a `claude-kicooper-` prefix so the picker can display it under its original name. Messages requests resolve the ID back to the advertised Kiro model. Built-in Claude names are matched by family and version, allowing dots, hyphens and date suffixes. If a built-in name has no unique match, the proxy uses the Kiro CLI default. Check **用量查询** for the resolved model.
 
 ## Local API
 
@@ -152,7 +172,7 @@ The two discovery endpoints use the proxy root URL, without `/v1`. Neither opens
 curl http://127.0.0.1:8337/.well-known/agent.json -H "Authorization: Bearer $KICOOPER_API_KEY"
 ```
 
-Both generation endpoints support JSON and SSE. Each request opens a fresh ACP session. Text history, system messages and developer instructions supplied by the client are included as labeled text in one prompt. The proxy keeps no conversation state between requests. Share the API key only with trusted local applications.
+Both generation endpoints support JSON and SSE. Each request opens a fresh CLI ACP session or IDE conversation. Text history, system messages and developer instructions supplied by the client are included as labeled text in one prompt. The proxy keeps no conversation state between requests. Share the API key only with trusted local applications.
 
 The bridge supports text conversations. It accepts the clients’ optional tool declarations and generation hints but does not pass tool schemas or reasoning settings to Kiro. Requests requiring tool execution, tool results, attachments, stored responses or server-side continuation are unsupported. Use a new text conversation if an existing thread contains tool calls.
 

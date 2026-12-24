@@ -30,7 +30,7 @@ const ENDPOINTS: &[(&str, &str, &str)] = &[
 
 pub(super) async fn llms() -> String {
     let mut text = format!(
-        "# Kicooper\n\n> Local Kiro CLI proxy for text conversations.\n\n\
+        "# Kicooper\n\n> Local Kiro proxy for text conversations.\n\n\
          {AUTH}\n\n\
          Send JSON with model `{DEFAULT_MODEL}` or an ID from {MODELS_PATH}. \
          Set stream to true for SSE. Send text history with each request. \

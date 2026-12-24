@@ -1,0 +1,26 @@
+{
+  "name": "kicooper-kiro",
+  "displayName": "Kicooper for Kiro",
+  "description": "在专用的本地 Kiro 窗口中逐次确认来自 Kicooper 的请求。",
+  "publisher": "CodeFancier",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "engines": { "vscode": "^1.90.0" },
+  "categories": ["Other"],
+  "extensionKind": ["ui"],
+  "capabilities": {
+    "untrustedWorkspaces": { "supported": true },
+    "virtualWorkspaces": false
+  },
+  "main": "./extension.js",
+  "contributes": {
+    "commands": [
+      { "command": "kicooper.connect", "category": "Kicooper", "title": "连接本机代理" },
+      { "command": "kicooper.disconnect", "category": "Kicooper", "title": "断开连接" }
+    ]
+  },
+  "scripts": {
+    "package": "node package.js",
+    "test": "node --test"
+  }
+}

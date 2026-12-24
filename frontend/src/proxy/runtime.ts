@@ -30,12 +30,13 @@ type Running = {
   url: string; key_suffix: string; model: string | null; models: string[]; sandbox: boolean;
   active: number; completed: number; failed: number; cancelled: number; recent: Activity[];
 };
+type ProxyState = "missing" | "signed_out" | "unknown" | "ready" | "changed" | "running";
 export type Snapshot = {
-  state: "missing" | "signed_out" | "unknown" | "ready" | "changed" | "running";
+  state: ProxyState; source?: "cli" | "app"; cli_state?: ProxyState;
   notice?: string | null; identity: { email: string | null; provider: string } | null;
   service: Running | null; revision: string; checked_ms: number | null;
 };
-export type Command = "scan" | "status" | "start" | "stop" | "check";
+export type Command = "scan" | "status" | "start" | "start_app" | "stop" | "check";
 const models = ["kiro-default", "auto", "claude-sonnet-4.5", "claude-haiku-4.5"];
 const params = new URLSearchParams(location.search);
 const account = { email: "dev@example.com", provider: "Google" };
@@ -65,15 +66,15 @@ function record(service: Running, row: Activity) {
   appendLog({ ...row, level: row.outcome === "completed" ? "info" : row.outcome === "failed" ? "error" : "warn" });
 }
 
-function sample(port: number, populated = true): Running {
+function sample(port: number, populated = true, app = false): Running {
   function counts(): Usage {
     return { requests: 0, completed: 0, failed: 0, active: 0, cancelled: 0,
       reported: 0, credits: null, model_requests: {} };
   }
   demoKey = "kp_" + crypto.randomUUID().replaceAll("-", "");
-  const onlyDefault = params.get("cli") === "default";
+  const onlyDefault = app || params.get("cli") === "default";
   const service: Running = { url: "http://127.0.0.1:" + port, key_suffix: demoKey.slice(-4),
-    model: onlyDefault ? null : "auto", models: onlyDefault ? ["kiro-default"] : models, sandbox: true,
+    model: onlyDefault ? null : "auto", models: onlyDefault ? ["kiro-default"] : models, sandbox: !app,
     usage: { total: counts(), endpoints: { "/v1/responses": counts(), "/v1/messages": counts() } },
     completed: 0, failed: 0, cancelled: 0, active: 0, recent: [] };
   const now = Date.now();
@@ -91,12 +92,19 @@ function sample(port: number, populated = true): Running {
   }
   return service;
 }
+function appSample(base: Snapshot, port: number): Snapshot {
+  return { ...base, state: "running", source: "app", cli_state: base.state, service: sample(port, false, true),
+    checked_ms: 2, revision: crypto.randomUUID() };
+}
+
 function initial(): Snapshot {
   const mode = params.get("cli");
   const base: Snapshot = { state: "ready", identity: account, service: null, checked_ms: null, revision: "demo" };
   if (!demo) return base;
-  if (mode === "ready" || mode === "changed") return { ...base, state: mode };
-  if (mode === "signed_out" || mode === "missing") return { ...base, state: mode, identity: null };
+  if (mode === "changed") base.state = mode;
+  if (mode === "signed_out" || mode === "missing") { base.state = mode; base.identity = null; }
+  if (params.get("source") === "app") return appSample(base, 8337);
+  if (mode === "ready" || base.state !== "ready") return base;
   return { ...base, state: "running", service: sample(8337), checked_ms: 2 };
 }
 let simulated = initial();
@@ -145,11 +153,14 @@ export async function readLogs(): Promise<LogEntry[]> {
   return demo ? structuredClone(demoLogs) : invoke("proxy_logs");
 }
 
-export async function command(action: Command, port?: number, revision?: string): Promise<Snapshot> {
-  if (!demo) return invoke("proxy_action", { action, port, revision });
+export async function command(action: Command, port?: number, revision?: string, pairing?: string): Promise<Snapshot> {
+  if (!demo) return invoke("proxy_action", { action, port, revision, ...(action === "start_app" && { pairing }) });
   if (action === "scan") {
     await new Promise(resolve => setTimeout(resolve, 260));
-    if (!simulated.identity) simulated = { ...simulated, identity: account, state: "ready" };
+  } else if (action === "start_app") {
+    if (simulated.service || simulated.revision !== revision || !pairing) throw new Error("代理状态已变化");
+    await new Promise(resolve => setTimeout(resolve, 560));
+    simulated = appSample(simulated, port ?? 8337);
   } else if (action === "start") {
     await new Promise(resolve => setTimeout(resolve, 560));
     simulated = { ...simulated, service: sample(port ?? 8337, false),
@@ -157,7 +168,8 @@ export async function command(action: Command, port?: number, revision?: string)
   } else if (action === "stop") {
     demoKey = null;
     appendLog({ at: Date.now(), level: "info", message: "代理已停止" });
-    simulated = { ...simulated, service: null, state: "ready", checked_ms: null, revision: crypto.randomUUID() };
+    simulated = { ...simulated, service: null, source: "cli", state: simulated.cli_state ?? "ready",
+      cli_state: undefined, checked_ms: null, revision: crypto.randomUUID() };
   } else if (action === "check") {
     await new Promise(resolve => setTimeout(resolve, 300));
     appendLog({ at: Date.now(), level: "info", message: "本机代理鉴权通过，模型列表可用" });

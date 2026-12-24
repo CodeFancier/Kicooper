@@ -29,13 +29,15 @@ import Terminal from "lucide-react/icons/terminal";
 import X from "lucide-react/icons/x";
 import { command, copySecret, demo, readAccountUsage, readAppIdentity, readLogs, readSecret, sendText,
   type AccountUsage, type AppIdentity, type Command, type LogEntry, type Snapshot, type Usage } from "./runtime";
+import { AppPairing, appStartError } from "./AppPairing";
 import brand from "../assets/kicooper-logo-transparent.png";
 import "./proxy.css";
 
-const titles = { home: "Kicooper", settings: "偏好设置", identity: "Kiro 账户", models: "模型列表",
+const titles = { home: "Kicooper", settings: "偏好设置", identity: "Kiro 账户", pairing: "APP 代理", models: "模型列表",
   responses: "Responses", messages: "Messages", activity: "用量查询", logs: "运行日志", connect: "CC Switch", test: "单轮对话" };
 const connectionViews = ["connect", "responses", "messages"] as const;
-const followCli = "kiro-default";
+const followDefault = "kiro-default";
+const appModel = "Kiro APP 当前模型";
 type View = keyof typeof titles;
 const labels = { running: "本机代理已就绪", ready: "本机代理未启动", missing: "未找到 Kiro CLI",
   signed_out: "等待 CLI 登录", unknown: "需要确认身份", changed: "请确认当前账户" };
@@ -49,6 +51,7 @@ const reasons: Record<string, string> = {
   connection: "无法建立会话", identity: "登录状态变化", model: "模型不可用", protocol: "回复格式异常",
   timeout: "响应超时", unsupported_input: "仅支持文本对话", interrupted: "连接中断",
   upstream_auth: "请重新登录", tool_denied: "已拦截工具调用",
+  declined: "已在 Kiro 中拒绝", app_tool_output: "工具会话回复已丢弃",
 };
 
 type CopyProps = { name: string } & ({ value: string } | { revision: string });
@@ -136,15 +139,17 @@ function Connection({ data, messages, model, onModel, onCheck, checking }: {
   const s = data.service;
   if (!s) return null;
   const path = messages ? "/v1/messages" : "/v1/responses";
-  const body = messages ? { model, max_tokens: 256, messages: [{ role: "user", content: "Hello" }], stream: true }
-    : { model, input: "Hello", store: false, stream: true };
+  const stream = data.source !== "app";
+  const body = messages ? { model, max_tokens: 256, messages: [{ role: "user", content: "Hello" }], stream }
+    : { model, input: "Hello", store: false, stream };
   const quoted = JSON.stringify(body).replaceAll("'", "'\\''");
-  const request = ["curl -N " + s.url + path,'-H "Authorization: Bearer $KICOOPER_API_KEY"',
+  const request = [(stream ? "curl -N " : "curl ") + s.url + path,'-H "Authorization: Bearer $KICOOPER_API_KEY"',
     "-H 'Content-Type: application/json'", ...(messages ? ["-H 'anthropic-version: 2023-06-01'"] : []),
     "-d '" + quoted + "'"].join(" " + String.fromCharCode(92, 10) + "  ");
   return <>
     <AccessFields data={data} path={path}/>
     <ModelChoice data={data} value={model} change={onModel}/>
+    {!stream && <small>请在 Kiro 中确认请求。每次仅处理一条请求，完成后一次返回。</small>}
     <div className="kp-line">
       <button className="kp-link" disabled={checking} onClick={onCheck}><RefreshCw size={14} className={checking ? "spin" : ""}/>检测鉴权</button>
       {data.checked_ms != null && <span>{data.checked_ms} ms</span>}
@@ -156,34 +161,36 @@ function Connection({ data, messages, model, onModel, onCheck, checking }: {
   </>;
 }
 
-function cliLabel(data?: Snapshot) {
+function modelLabel(data?: Snapshot) {
+  if (data?.source === "app") return appModel;
   return data?.service?.model ? "跟随 CLI · " + data.service.model : "跟随 CLI";
 }
 
 function ModelChoice({ data, value, change, defaultLabel }: {
   data: Snapshot; value: string; change: (model: string) => void; defaultLabel?: string;
 }) {
-  const label = defaultLabel ?? cliLabel(data);
+  const label = defaultLabel ?? modelLabel(data);
   return <label className="kp-line">模型<select aria-label="选择模型" value={value} onChange={e => change(e.target.value)}>
-    {data.service?.models.map(id => <option value={id} key={id}>{id === followCli ? label : id}</option>)}
+    {data.service?.models.map(id => <option value={id} key={id}>{id === followDefault ? label : id}</option>)}
   </select></label>;
 }
 
-function ModelList({ ids, current, selected, select }: {
-  ids: string[]; current: string | null; selected: string; select: (id: string) => void;
+function ModelList({ ids, current, selected, select, app }: {
+  ids: string[]; current: string | null; selected: string; select: (id: string) => void; app: boolean;
 }) {
   const [query, setQuery] = useState("");
   const search = useRef<HTMLInputElement>(null);
   const needle = query.trim().toLowerCase();
   const matches = ids.filter(id => id.toLowerCase().includes(needle));
+  const defaultName = app ? appModel : "跟随 CLI";
 
   function option(id: string) {
-    const follow = id === followCli;
+    const follow = id === followDefault;
     return <div className="kp-model-option" data-selected={selected === id}>
       <label>
         <input type="radio" name="model" value={id} checked={selected === id}
-          onChange={() => select(id)} aria-label={follow ? "跟随 CLI" : id}/>
-        {follow ? <><strong>跟随 CLI</strong>{current && <small>{current}</small>}</> : <code>{id}</code>}
+          onChange={() => select(id)} aria-label={follow ? defaultName : id}/>
+        {follow ? <><strong>{defaultName}</strong>{current && <small>{current}</small>}</> : <code>{id}</code>}
       </label>
       <CopyAction name={"复制模型 ID " + id} value={id}/>
     </div>;
@@ -205,7 +212,8 @@ function ModelList({ ids, current, selected, select }: {
         search.current?.focus();
       }}><X size={15}/></button>}
     </div>}
-    {!needle && option(followCli)}
+    {!needle && option(followDefault)}
+    {app && <small>请在 Kiro 中切换模型。每次请求都需要在 Kiro 中确认。</small>}
     {ids.length > 0 && <>
       <ul aria-label="可用模型">
         {matches.map(id => <li key={id}>{option(id)}</li>)}
@@ -219,7 +227,7 @@ function SwitchImport({ data, model, onModel }: {
   data: Snapshot; model: string; onModel: (model: string) => void;
 }) {
   const [application, setApplication] = useState("claude");
-  const [claudeModel, setClaudeModel] = useState(followCli);
+  const [claudeModel, setClaudeModel] = useState(followDefault);
   const claude = application === "claude";
   const [status, setStatus] = useState<"idle" | "opening" | "sent">("idle");
   const [error, setError] = useState("");
@@ -249,13 +257,14 @@ function SwitchImport({ data, model, onModel }: {
             <span><strong>{name}</strong><small>{api}</small></span>
           </label>)}
       </div>
-      {claude ? <>
+      {claude && data.source !== "app" ? <>
         <ModelChoice data={data} value={claudeModel} change={setClaudeModel} defaultLabel="在 Claude Code 中选择"/>
         <small>在 Claude Code 输入 /model 选择 Kiro 提供的模型。内置型号无法匹配时使用 Kiro CLI 默认模型。</small>
       </> : <ModelChoice data={data} value={model} change={onModel}/>}
       <div className="kp-line">接入地址<code>{service.url}{claude ? "" : "/v1"}</code></div>
     </fieldset>
-    <small className="kp-import-note">将临时密钥发送给本机 CC Switch，代理重启后需更新密钥。支持文本对话，暂不支持工具调用和附件。</small>
+    <small className="kp-import-note">将临时密钥发送给本机 CC Switch，代理重启后需更新密钥。
+      {data.source === "app" ? "每次请求都需在 Kiro 中确认。IDE 可能执行工具并保留会话。" : "支持文本对话，暂不支持工具调用和附件。"}</small>
     <button className="kp-button primary wide" disabled={busy || demo} onClick={send}>
       {busy ? <LoaderCircle className="spin" size={16}/> : <ExternalLink size={16}/>}
       {busy ? "正在打开" : "导入到 CC Switch"}
@@ -283,11 +292,12 @@ function Chat({data,model,onModel}:{data: Snapshot; model:string;onModel:(model:
   return <form onSubmit={e=>{ e.preventDefault(); void send(); }}>
     <fieldset disabled={waiting}>
       <ModelChoice data={data} value={model} change={onModel}/>
+      {data.source === "app" && <small>请在 Kiro 中确认请求。IDE 可能执行工具并保留会话，完成后一次返回回复。</small>}
       <textarea aria-label="发送给 Kiro 的消息" autoFocus rows={4} value={text} placeholder="输入一条文本消息"
         onChange={e=>setText(e.target.value)} maxLength={16000}/>
       <div className="kp-send">
         <button className="kp-button primary" type="submit" disabled={!text.trim() || waiting}>
-          {waiting ? <LoaderCircle size={16} className="spin"/> : <ArrowUp size={16}/>}{waiting ? "等待回复" : "发送"}
+          {waiting ? <LoaderCircle size={16} className="spin"/> : <ArrowUp size={16}/>}{waiting ? data.source === "app" ? "等待 Kiro 确认并回复" : "等待回复" : "发送"}
         </button></div>
     </fieldset>
     <div aria-live="polite">{reply && <><div className="kp-between"><b>Kiro</b><CopyAction name="复制回复" value={reply}/></div>
@@ -466,15 +476,19 @@ function appIdentityLabel(app?: AppIdentity) {
   return app?.state === "cached" ? app.email : null;
 }
 
-function AccountDetails({ data, app, scanning }: { data?: Snapshot; app?: AppIdentity; scanning: boolean }) {
+function AccountDetails({ data, app, scanning, pair }: {
+  data?: Snapshot; app?: AppIdentity; scanning: boolean; pair: () => void;
+}) {
   const cli = data?.identity;
+  const appActive = data?.source === "app" && !!data.service;
+  const cliState = data?.cli_state ?? data?.state;
   const cached = app?.state === "cached";
   const identified = app?.state === "identified";
   const usageOnly = app?.state === "usage_only";
-  const profileMatch = cli && !scanning && (cached || identified)
+  const profileMatch = !appActive && cli && !scanning && (cached || identified)
     && typeof app.cli_revision === "string" && app.cli_revision === data.revision ? app.profile_match : null;
   let comparison = "";
-  if (cli && cached && !scanning) {
+  if (!appActive && cli && cached && !scanning) {
     if (!cli.email || !app.email) comparison = "邮箱信息不完整，无法核对。";
     else if (cli.email.toLowerCase() !== app.email.toLowerCase()) comparison = "APP 记录与 CLI 的邮箱不同。";
     else comparison = "APP 记录与 CLI 的邮箱相同。";
@@ -483,15 +497,15 @@ function AccountDetails({ data, app, scanning }: { data?: Snapshot; app?: AppIde
     <section className="kp-identity" aria-label="Kiro CLI">
       <div className="kp-between">
         <strong><Terminal size={16}/>Kiro CLI</strong>
-        <small>{data && !scanning ? cliLabels[data.state] : "检测中…"}</small>
+        <small>{appActive ? "上次检测" : cliState && !scanning ? cliLabels[cliState] : "检测中…"}</small>
       </div>
-      {cli && !scanning && <p>{cli.email || "未提供邮箱"}<small>{cli.provider}</small></p>}
-      {data?.notice && !scanning && <small>{data.notice}</small>}
+      {cli && (!scanning || appActive) && <p>{cli.email || "未提供邮箱"}<small>{cli.provider}</small></p>}
+      {data?.notice && !appActive && !scanning && <small>{cliState==="missing" ? "使用 CLI 代理需先安装 Kiro CLI。" : data.notice}</small>}
     </section>
     <section className="kp-identity" aria-label="Kiro APP" aria-live="polite">
       <div className="kp-between">
         <strong><AppWindow size={16}/>Kiro APP</strong>
-        <small>{app ? appLabels[app.state] : "检测中…"}</small>
+        <small>{appActive ? "代理使用中" : app ? appLabels[app.state] : "检测中…"}</small>
       </div>
       {(cached || usageOnly || identified) && <p>
         {usageOnly ? "未找到账户邮箱" : appIdentityLabel(app) || "未提供邮箱"}
@@ -502,6 +516,10 @@ function AccountDetails({ data, app, scanning }: { data?: Snapshot; app?: AppIde
         </span>
       </p>}
       {identified && <small>本地记录未提供邮箱。重启 Kicooper 后，账户编号会重置。</small>}
+      {data?.service ? <small>{appActive ? "每次请求需在 Kiro 中确认，停止后需重新配对。" : "请先在主页停止 CLI 代理，再使用 APP。"}</small> :
+        <button className="kp-connect" onClick={pair} disabled={!data}>
+          <Plug size={15}/>使用 APP 启动代理<small>实验功能</small><ChevronRight size={14}/>
+        </button>}
     </section>
     <div className="kp-identity-note">
       {comparison && <p>{comparison}</p>}
@@ -509,12 +527,13 @@ function AccountDetails({ data, app, scanning }: { data?: Snapshot; app?: AppIde
         <p>{cached && "APP 本地配置"}{profileMatch ? "与 CLI 使用相同 Profile" : "与 CLI 使用不同 Profile"}</p>
         <small>仅凭 Profile 无法确认是否登录了同一账户。</small>
       </>}
-      <small>代理和用量查询使用 CLI 账户。</small>
+      <small>{appActive ? "代理使用 Kiro APP，用量查询仅显示本机统计。" :
+        data?.service ? "代理和用量查询使用 CLI 账户。" : "APP 代理需在 Kiro 中配对，无需安装 CLI。"}</small>
       {(cached || identified) && <small>APP 记录可能滞后，请在 Kiro 中确认登录状态。</small>}
     </div>
-    {data && data.state !== "missing" &&
+    {!appActive && data && cliState !== "missing" &&
       <div className="kp-field"><code>kiro-cli login</code><CopyAction name="复制命令" value="kiro-cli login"/></div>}
-    {data?.service && <div className="kp-line">命令沙盒<strong>{data.service.sandbox ? "已请求开启" : "CLI 未声明支持"}</strong></div>}
+    {!appActive && data?.service && <div className="kp-line">命令沙盒<strong>{data.service.sandbox ? "已请求开启" : "CLI 未声明支持"}</strong></div>}
   </>;
 }
 
@@ -558,9 +577,10 @@ export function ProxyPanel() {
   const [inFlight,setInFlight]=useState<Command>();
   const pending=inFlight==="status" ? undefined : inFlight;
   const {app,refreshApp}=useAppIdentity(
-    view==="identity" && data?.identity && !inFlight ? data.revision : undefined);
+    view==="identity" && data?.source!=="app" && data?.identity && !inFlight ? data.revision : undefined);
   const [error,setError]=useState("");
-  const [model,setModel]=useState(followCli);
+  const [statusFailed,setStatusFailed]=useState(false);
+  const [model,setModel]=useState(followDefault);
   const [port,setPort]=useState(()=>localStorage.getItem("kp.port") || "8337");
   const [auto,setAuto]=useState(()=>localStorage.getItem("kp.auto")==="on");
   const current=useRef<Snapshot | undefined>(undefined);
@@ -569,23 +589,30 @@ export function ProxyPanel() {
   // Only try auto-start on the first status check, never after an explicit stop.
   const attempted=useRef(false);
   const valid=/^\d{4,5}$/.test(port)&&Number(port)>=1024&&Number(port)<=65535;
-  const execute=useCallback(async (action:Command)=>{
+  const execute=useCallback(async (action:Command, pairing?:string)=>{
     const quiet=action==="status";
     if(lock.current)return;
+    if(action==="start_app" && (!pairing || !valid || !current.current || current.current.service))return;
     if(!quiet){lock.current=true;setError("");}
     setInFlight(action);
     const ticket=++seq.current;
     try {
-      const next=await command(action,valid?Number(port):8337,current.current?.revision);
+      const next=await command(action,valid?Number(port):8337,current.current?.revision,pairing);
       if(ticket!==seq.current)return;
+      setStatusFailed(false);
       if(current.current?.revision!==next.revision){
-        setModel(followCli);
+        setModel(followDefault);
         if(current.current?.service && !next.service)setView(page => page === "logs" || page === "identity" ? page : "home");
         else if(!next.service && next.state !== "ready")setView(page => page === "activity" ? "home" : page);
       }
       current.current=next;setData(next);
+      if(action==="start_app" && (next.source!=="app" || !next.service))
+        setError("未启动 APP 代理，请核对当前状态后重新配对。");
+      if(next.service)setView(page=>page==="pairing"?"home":page);
     } catch(cause) {
-      if(ticket===seq.current)setError(String(cause));
+      if(ticket!==seq.current)return;
+      if(quiet || action==="scan")setStatusFailed(true);
+      else setError(action==="start_app"?appStartError(cause):String(cause));
     } finally {
       if(!quiet)lock.current=false;
       if(ticket===seq.current)setInFlight(undefined);
@@ -607,7 +634,7 @@ export function ProxyPanel() {
   useEffect(()=>{
     const onKey=(e:KeyboardEvent)=>{
       if(e.defaultPrevented||e.isComposing||e.key!=="Escape")return;
-      if(view!=="home")setView("home");
+      if(view!=="home")setView(view==="pairing"?"identity":"home");
       else if(!demo)void invoke("hide_proxy");
     };
     window.addEventListener("keydown",onKey);
@@ -615,22 +642,24 @@ export function ProxyPanel() {
   },[view]);
 
   const service=data?.service;
-  // The alias follows the CLI setting and is not another model.
-  const modelIds = service?.models.filter(id => id !== followCli) ?? [];
-  const modelCount = modelIds.length ? modelIds.length + " 个模型" : "CLI 默认模型";
-  const selectedModel = model === followCli ? cliLabel(data) : model;
+  const appActive=data?.source==="app" && !!service;
+  // The alias follows the active provider's setting.
+  const modelIds = service?.models.filter(id => id !== followDefault) ?? [];
+  const modelCount = appActive ? appModel : modelIds.length ? modelIds.length + " 个模型" : "CLI 默认模型";
+  const selectedModel = model === followDefault ? modelLabel(data) : model;
   const isQuickConnect = connectionViews.some(id => id === view);
-  const identityLabel=data?.identity ? data.identity.email || data.identity.provider : data && appIdentityLabel(app);
+  const identityLabel=appActive ? "已配对 Kiro 扩展" : data?.identity ? data.identity.email || data.identity.provider : data && appIdentityLabel(app);
   const connected=!!service;
   const canStart=data?.state==="ready"||data?.state==="changed";
   const toggleLabel=connected?"停止代理":"启动代理";
   const blocked=!!data&&!canStart&&!connected;
-  const title=pending==="start"?"正在建立会话":pending==="stop"?"正在停止代理":data?labels[data.state]:"正在检查 Kiro CLI";
+  const title=pending==="start" || pending==="start_app"?"正在建立会话":pending==="stop"?"正在停止代理":data?labels[data.state]:"正在检查 Kiro CLI";
   const disabled=!!pending;
   function nav(page:View){
     setView(page);setError("");
     if(page==="activity")void execute("status");
     if(page==="identity")void refreshApp();
+    if(page==="pairing")attempted.current=true;
   }
   const rescan=<button className="kp-icon" aria-label="重新检测" title="重新检测"
     onClick={()=>{void refreshApp();void execute("scan");}} disabled={disabled}>
@@ -641,10 +670,11 @@ export function ProxyPanel() {
       {view==="home" && connected && signal}
       <header>
         {view==="home"?<img className="kp-logo" src={brand} alt="" draggable={false}/>:
-          <button className="kp-icon" aria-label="返回主页" onClick={()=>nav("home")}><ArrowLeft size={18}/></button>}
+          <button className="kp-icon" aria-label={view==="pairing"?"返回账户":"返回主页"}
+            onClick={()=>nav(view==="pairing"?"identity":"home")}><ArrowLeft size={18}/></button>}
         <h1>{isQuickConnect ? "快速接入" : titles[view]}</h1>
         <div className="kp-actions">
-          {((view==="home" && !connected) || view==="identity") && rescan}
+          {((view==="home" && (!connected || statusFailed)) || view==="identity" || view==="pairing") && rescan}
           {view!=="settings"&&<button className="kp-icon" aria-label="偏好设置" title="偏好设置" onClick={()=>nav("settings")}><Settings2 size={18}/></button>}
           {!demo && <>
             <button className="kp-icon" aria-label="收起窗口" title="收起窗口" onClick={()=>void invoke("hide_proxy")}><Minus size={17}/></button>
@@ -654,25 +684,28 @@ export function ProxyPanel() {
         </div>
       </header>
       <div className="kp-body" key={isQuickConnect ? "connect" : view}>
+        {statusFailed && <p role="alert" className="kp-warning">无法刷新代理状态，请重新检测。</p>}
         {error&&<div role="alert" className="kp-warning">{error}<button aria-label="关闭提示" onClick={()=>setError("")}><X size={14}/></button></div>}
         {view==="home"&&<>
           <div className="kp-state" data-running={connected} data-warn={blocked||data?.state==="changed"}>
             <div className="kp-info">
               <h2 aria-live="polite">
-                {pending==="start"||pending==="stop"||!data ? <LoaderCircle className="spin" size={18}/> : <i/>}
+                {pending==="start"||pending==="start_app"||pending==="stop"||!data ? <LoaderCircle className="spin" size={18}/> : <i/>}
                 {title}
               </h2>
               <button className="kp-account" title="Kiro 账户" onClick={()=>nav("identity")}>
                 <span>{identityLabel || "查看 Kiro 账户"}</span>
-                {identityLabel && <b>{data?.identity ? "CLI" : "APP 记录"}</b>}<ChevronRight size={14}/>
+                {identityLabel && <b>{appActive ? "APP" : data?.identity ? "CLI" : "APP 记录"}</b>}<ChevronRight size={14}/>
               </button>
             </div>
             {(connected || data?.state==="ready") && <button className="kp-switch" role="switch" aria-checked={connected}
-              aria-label={toggleLabel} title={toggleLabel} disabled={disabled || (!connected && !valid)}
+              aria-label={toggleLabel} title={connected?toggleLabel:"启动 CLI 代理"} disabled={disabled || (!connected && !valid)}
               onClick={()=>void execute(connected?"stop":"start")}><span/></button>}
           </div>
           {blocked && <>
-            {data.notice && data.state!=="signed_out" && <p className="kp-failed" role="alert">{data.notice}</p>}
+            {appIdentityLabel(app) ?
+              <button className="kp-link" onClick={()=>nav("pairing")}>通过 Kiro APP 配对，无需 CLI<ChevronRight size={14}/></button> :
+              data.notice && data.state!=="signed_out" && <p className="kp-failed" role="alert">{data.notice}</p>}
             {data.state!=="missing" &&
             <div className="kp-field"><code>kiro-cli login</code><CopyAction name="复制命令" value="kiro-cli login"/></div>
             }
@@ -705,21 +738,25 @@ export function ProxyPanel() {
           </button>)}
         </div>}
         {view==="connect" && data && service && <SwitchImport key={data.revision} data={data} model={model} onModel={setModel}/>}
-        {view==="models" && service && <ModelList ids={modelIds} current={service.model}
+        {view==="models" && service && <ModelList ids={modelIds} current={service.model} app={appActive}
           selected={model} select={setModel}/>}
-        {view==="identity"&&<AccountDetails data={data} app={app} scanning={pending==="scan"}/>}
+        {view==="identity"&&<AccountDetails data={data} app={app} scanning={pending==="scan"} pair={()=>nav("pairing")}/>}
+        {view==="pairing"&&data&&!service&&<AppPairing key={data.revision} account={appIdentityLabel(app)} auto={auto}
+          disabled={disabled || statusFailed} starting={pending==="start_app"} portValid={valid}
+          start={pairing=>void execute("start_app",pairing)}/>}
         {view==="settings"&&<>
           <label className="kp-line">本机端口<input type="number" aria-label="本机端口" min={1024} max={65535} value={port}
             disabled={connected||disabled} onChange={e=>{setPort(e.target.value);
               if(e.target.validity.valid&&e.target.value)localStorage.setItem("kp.port",e.target.value);}}/></label>
           {!valid&&<p className="kp-failed">端口范围为 1024 至 65535</p>}
-          <label className="kp-line">打开应用时自动开启代理<input type="checkbox" checked={auto}
+          <label className="kp-line">打开应用时自动开启代理（仅 CLI）<input type="checkbox" checked={auto}
             onChange={e=>{setAuto(e.target.checked);localStorage.setItem("kp.auto",e.target.checked?"on":"off");}}/></label>
         </>}
         {data&&(view==="responses"||view==="messages")&&<Connection key={view} data={data} messages={view==="messages"} model={model} onModel={setModel}
           checking={disabled} onCheck={()=>void execute("check")}/>}
         {data&&view==="activity"&&<>
-          <AccountCredits key={data.revision} revision={data.revision}/>
+          {appActive ? <p className="kp-empty">仅显示本机统计。账户用量请在 Kiro APP 中查看。</p> :
+            <AccountCredits key={data.revision} revision={data.revision}/>}
           <Events data={data}/>
         </>}
         {view==="logs"&&<RuntimeLogs/>}

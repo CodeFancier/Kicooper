@@ -68,7 +68,8 @@ test("the same build command handles first install, no changes and source update
   assert.deepEqual(build(), []);
   write("../README.md");
   assert.deepEqual(build(), []);
-  for (const name of ["../src/lib.rs", "src-tauri/src/main.rs", "src-tauri/tauri.conf.json"]) {
+  for (const name of ["../src/lib.rs", "src-tauri/src/main.rs", "src-tauri/tauri.conf.json",
+    "../kiro-extension/bridge.js", "../kiro-extension/transcript.js", "../kiro-extension/package.json"]) {
     write(name, "changed");
     assert.deepEqual(build(), [windows]);
   }

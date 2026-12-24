@@ -27,3 +27,4 @@ rustc-ice-*.txt
 /frontend/dist/
 /frontend/.dist-*/
 /frontend/src-tauri/gen/
+/kiro-extension/*.vsix
