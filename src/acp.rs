@@ -1,10 +1,11 @@
 //! Single-turn, text-only ACP client for the local Kiro CLI.
 //!
-//! No filesystem, terminal, MCP, token or approval service is provided by this
-//! client. Kiro's own built-ins run in the agent, outside that client boundary.
+//! Only browser-backed sessions answer Kiro's access-token callback. No filesystem,
+//! terminal, MCP or approval service is provided by this client. Kiro's own
+//! built-ins run in the agent, outside that client boundary.
 //! An untrusted workspace and the optional shell sandbox are not process isolation.
 
-use crate::Checked;
+use crate::{Checked, browser::Account};
 use futures_util::Stream;
 use serde_json::{Value, json};
 use std::{path::Path, process::Stdio, time::Duration};
@@ -28,12 +29,21 @@ const INVALID: &str = "invalid Kiro CLI ACP response";
 pub(crate) const CLOSED: &str = "Kiro CLI connection interrupted";
 pub(crate) const DENIED: &str = "Kiro CLI tool use and client operations are disabled";
 pub(crate) const LOGIN: &str = "Kiro CLI authentication required; run kiro-cli login";
+pub(crate) const BROWSER_LOGIN: &str = "Kiro 浏览器登录验证失败，请在 Kicooper 中重新登录";
+pub(crate) const NO_CALLBACK: &str =
+    "Kiro CLI 未请求浏览器登录授权，请升级至支持 --auth-method client 的版本";
+const GET_TOKEN: &str = "_kiro/auth/getAccessToken";
 pub(crate) const TIMEOUT: &str = "Kiro CLI timeout";
 const TOO_LARGE: &str = "Kiro CLI response exceeded the size limit";
 
 pub(crate) enum Event {
     Text(String),
     Completed { credits: Option<f64> },
+}
+
+struct BrowserAuth {
+    account: Account,
+    served: bool,
 }
 
 /// An isolated CLI instance. Its stdout, stdin and temporary directory are
@@ -50,6 +60,7 @@ pub struct Session {
     models: Models,
     sandboxed: bool,
     credits: Option<f64>,
+    browser: Option<BrowserAuth>,
 }
 
 impl Drop for Session {
@@ -66,7 +77,7 @@ impl Drop for Session {
     }
 }
 
-fn rpc_error(error: &Value) -> &'static str {
+fn rpc_error(error: &Value, browser: bool) -> &'static str {
     // Never return raw error messages, stderr, session paths or credential data.
     let message = error["message"]
         .as_str()
@@ -84,7 +95,7 @@ fn rpc_error(error: &Value) -> &'static str {
         .iter()
         .any(|word| message.contains(word))
     {
-        LOGIN
+        if browser { BROWSER_LOGIN } else { LOGIN }
     } else {
         "Kiro CLI request failed"
     }
@@ -176,7 +187,7 @@ impl Models {
 }
 
 impl Session {
-    fn spawn(binary: &Path) -> Checked<Self> {
+    fn spawn(binary: &Path, browser: Option<&Account>) -> Checked<Self> {
         if !binary.is_absolute() {
             return Err("Kiro CLI requires an absolute executable path");
         }
@@ -191,7 +202,7 @@ impl Session {
                 "--agent-engine",
                 "v3",
                 "--auth-method",
-                "cli",
+                if browser.is_some() { "client" } else { "cli" },
                 "--workspace-trust",
                 "untrusted",
             ])
@@ -214,12 +225,16 @@ impl Session {
             models: Models::default(),
             sandboxed: false,
             credits: None,
+            browser: browser.map(|account| BrowserAuth {
+                account: account.clone(),
+                served: false,
+            }),
         })
     }
 
     /// Start an authenticated ACP session without submitting a prompt.
-    pub async fn connect(binary: &Path) -> Checked<Self> {
-        let mut session = Self::spawn(binary)?;
+    pub async fn connect(binary: &Path, browser: Option<&Account>) -> Checked<Self> {
+        let mut session = Self::spawn(binary, browser)?;
         timeout(CONNECT_TIMEOUT, async {
             let sandbox = session.initialize().await?;
             session.new_session(sandbox).await
@@ -230,8 +245,8 @@ impl Session {
     }
 
     /// This account RPC only needs the handshake. Never send /usage as a prompt.
-    pub(crate) async fn account_usage(binary: &Path) -> Checked<Value> {
-        let mut client = Self::spawn(binary)?;
+    pub(crate) async fn account_usage(binary: &Path, browser: Option<&Account>) -> Checked<Value> {
+        let mut client = Self::spawn(binary, browser)?;
         timeout(CONNECT_TIMEOUT, async {
             client.initialize().await?;
             client
@@ -239,10 +254,34 @@ impl Session {
                     "jsonrpc":"2.0", "id":2, "method":"_kiro/account/getUsage", "params":{}
                 }))
                 .await?;
-            client.receive(2, None).await
+            client.authenticated_result().await
         })
         .await
         .map_err(|_| TIMEOUT)?
+    }
+
+    // Some relays complete initialize and session/new even without a valid
+    // credential. Only trust session or usage results after THIS process
+    // requested and received the chosen browser account's access token.
+    async fn authenticated_result(&mut self) -> Checked<Value> {
+        let result = self.receive(2, None).await?;
+        if self.awaiting_callback() {
+            return Err(NO_CALLBACK);
+        }
+        Ok(result)
+    }
+
+    fn awaiting_callback(&self) -> bool {
+        self.browser.as_ref().is_some_and(|auth| !auth.served)
+    }
+
+    fn connection_error(&self) -> &'static str {
+        // Older relays can exit immediately on an unsupported --auth-method.
+        if self.awaiting_callback() {
+            NO_CALLBACK
+        } else {
+            CLOSED
+        }
     }
 
     pub fn model(&self) -> Option<&str> {
@@ -308,7 +347,7 @@ impl Session {
         }
         self.send(json!({"jsonrpc":"2.0","id":2,"method":"session/new","params":params}))
             .await?;
-        let result = self.receive(2, None).await?;
+        let result = self.authenticated_result().await?;
         let id = result["sessionId"]
             .as_str()
             .filter(|s| !s.is_empty() && s.len() <= 1024 && !s.chars().any(char::is_control))
@@ -345,7 +384,7 @@ impl Session {
         timeout(Duration::from_secs(10), self.stdin.write_all(&line))
             .await
             .map_err(|_| TIMEOUT)?
-            .map_err(|_| CLOSED)
+            .map_err(|_| self.connection_error())
     }
 
     async fn read(&mut self) -> Checked<Value> {
@@ -355,7 +394,7 @@ impl Session {
         timeout(IDLE_TIMEOUT, reader.read_until(b'\n', &mut self.line))
             .await
             .map_err(|_| TIMEOUT)?
-            .map_err(|_| CLOSED)?;
+            .map_err(|_| self.connection_error())?;
         self.remaining = self
             .remaining
             .checked_sub(self.line.len())
@@ -364,7 +403,7 @@ impl Session {
             return Err(TOO_LARGE);
         }
         if self.line.last() != Some(&b'\n') {
-            return Err(CLOSED);
+            return Err(self.connection_error());
         }
         let message: Value = serde_json::from_slice(&self.line).map_err(|_| INVALID)?;
         self.line.clear();
@@ -382,11 +421,36 @@ impl Session {
             json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"Method not available"}})
         };
         let _ = self.send(reply).await;
-        if method == "_kiro/auth/getAccessToken" {
-            LOGIN
-        } else {
-            DENIED
+        if method == GET_TOKEN { LOGIN } else { DENIED }
+    }
+
+    async fn token_request(&mut self, request: &Value) -> Checked<()> {
+        let id = &request["id"];
+        if !(id.is_i64() || id.is_u64() || id.is_string())
+            || !request["params"]
+                .as_object()
+                .is_some_and(|params| params.is_empty())
+            || request.get("result").is_some()
+            || request.get("error").is_some()
+        {
+            return Err(INVALID);
         }
+        let auth = self.browser.as_ref().ok_or(LOGIN)?;
+        let Ok(result) = auth.account.callback().await else {
+            let _ = self
+                .send(json!({
+                    "jsonrpc":"2.0","id":id,
+                    "error":{"code":-32000,"message":"Browser sign-in required"}
+                }))
+                .await;
+            return Err(BROWSER_LOGIN);
+        };
+        self.send(json!({"jsonrpc":"2.0","id":id,"result":result}))
+            .await?;
+        if let Some(auth) = &mut self.browser {
+            auth.served = true;
+        }
+        Ok(())
     }
 
     async fn receive(
@@ -412,7 +476,7 @@ impl Session {
                 return Err(INVALID);
             }
             if let Some(error) = message.get("error") {
-                return Err(rpc_error(error));
+                return Err(rpc_error(error, self.browser.is_some()));
             }
             if output.is_some() && !sent_text {
                 return Err("Kiro CLI returned no text");
@@ -427,10 +491,14 @@ impl Session {
 
     async fn notification(&mut self, message: &Value) -> Checked<Option<String>> {
         let method = message["method"].as_str().ok_or(INVALID)?;
+        if method == GET_TOKEN && self.browser.is_some() {
+            self.token_request(message).await?;
+            return Ok(None);
+        }
         if let Some(request_id) = message.get("id") {
             return Err(self.refuse(method, request_id).await);
         }
-        if method == "_kiro/auth/getAccessToken" {
+        if method == GET_TOKEN {
             return Err(LOGIN);
         }
         if method == "session/request_permission"
@@ -562,6 +630,7 @@ mod tests {
     async fn ready(script: &str) -> Session {
         let handshake = r#"
 [ "$*" = 'acp --agent-engine v3 --auth-method cli --workspace-trust untrusted' ]
+[ -z "${KIRO_API_KEY+x}" ]
 IFS= read -r init
 case "$init" in *'"method":"initialize"'*) ;; *) exit 1 ;; esac
 case "$init" in *'"clientInfo":{"name":"Kicooper"'*) ;; *) exit 1 ;; esac
@@ -575,7 +644,7 @@ printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s","configOptions"
 IFS= read -r request
 "#;
         let (_temp, binary) = fake(&format!("{handshake}\n{script}"));
-        Session::connect(&binary).await.unwrap()
+        Session::connect(&binary, None).await.unwrap()
     }
 
     #[tokio::test]
@@ -622,7 +691,7 @@ IFS= read -r new
         let reply = r#"printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s","configOptions":[]}}'"#;
         for (first, second) in [(update, reply), (reply, update)] {
             let (_temp, binary) = fake(&format!("{init}\n{first}\n{second}\nIFS= read -r request"));
-            let session = Session::connect(&binary).await.unwrap();
+            let session = Session::connect(&binary, None).await.unwrap();
             assert_eq!(session.models(), ["late"]);
             assert_eq!(session.model(), Some("late"));
             assert!(!session.sandboxed());
@@ -643,7 +712,7 @@ printf '%s\n' 'update","params":{"sessionId":"s","update":{"sessionUpdate":"agen
 printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}'
 "#,
         );
-        let session = Session::connect(&binary).await.unwrap();
+        let session = Session::connect(&binary, None).await.unwrap();
         assert!(session.models().is_empty());
         let mut stream = Box::pin(session.prompt("hello".into()));
         assert!(matches!(stream.next().await, Some(Ok(Event::Text(text))) if text == "ok"));
@@ -695,6 +764,41 @@ printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}'
     }
 
     #[tokio::test]
+    async fn refuses_malformed_browser_callbacks_and_all_cli_token_requests() {
+        let account = Account::fixture();
+        for request in [
+            json!({"id":1, "params":{"sessionId":"s"}}),
+            json!({"id":1, "params":[]}),
+            json!({"id":1, "params":null}),
+            json!({"id":1}),
+            json!({"id":1, "params":{}, "result":{}}),
+            json!({"id":1, "params":{}, "error":{}}),
+            json!({"id":null, "params":{}}),
+            json!({"id":{}, "params":{}}),
+            json!({"params":{}}),
+        ] {
+            let mut request = request;
+            request["jsonrpc"] = json!("2.0");
+            request["method"] = json!(GET_TOKEN);
+            let (_temp, binary) = fake(&format!(
+                "IFS= read -r init\nprintf '%s\\n' '{request}'\nIFS= read -r answer"
+            ));
+            assert!(matches!(
+                Session::connect(&binary, Some(&account)).await,
+                Err(INVALID)
+            ));
+        }
+        let (_temp, binary) = fake(
+            r#"
+IFS= read -r init
+printf '%s\n' '{"jsonrpc":"2.0","method":"_kiro/auth/getAccessToken","id":"q","params":{}}'
+IFS= read -r answer
+"#,
+        );
+        assert!(matches!(Session::connect(&binary, None).await, Err(LOGIN)));
+    }
+
+    #[tokio::test]
     async fn signed_out_cli_reports_an_actionable_static_error() {
         let (_temp, binary) = fake(
             r#"
@@ -705,7 +809,7 @@ case "$new" in *localSandbox*) exit 1 ;; esac
 printf '%s\n' '{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"sensitive"}}'
 "#,
         );
-        assert!(matches!(Session::connect(&binary).await, Err(LOGIN)));
+        assert!(matches!(Session::connect(&binary, None).await, Err(LOGIN)));
     }
 
     #[tokio::test]

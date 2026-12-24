@@ -31,12 +31,17 @@ type Running = {
   active: number; completed: number; failed: number; cancelled: number; recent: Activity[];
 };
 type ProxyState = "missing" | "signed_out" | "unknown" | "ready" | "changed" | "running";
+type BrowserAccount = { profile: string; region: string; email: string | null };
+export type LoginDevice = { id: string; code: string; expires_in: number; opened: boolean };
+export type LoginProfile = { name: string; region: string };
+type LoginResult = { state: "pending" } | { state: "profiles"; profiles: LoginProfile[] } | { state: "done" };
 export type Snapshot = {
-  state: ProxyState; source?: "cli" | "app"; cli_state?: ProxyState;
+  state: ProxyState; source?: "cli" | "app" | "browser"; cli_state?: ProxyState;
+  browser?: BrowserAccount | null; browser_error?: string | null;
   notice?: string | null; identity: { email: string | null; provider: string } | null;
   service: Running | null; revision: string; checked_ms: number | null;
 };
-export type Command = "scan" | "status" | "start" | "start_app" | "stop" | "check";
+export type Command = "scan" | "status" | "start" | "start_app" | "start_browser" | "forget_browser" | "stop" | "check";
 const models = ["kiro-default", "auto", "claude-sonnet-4.5", "claude-haiku-4.5"];
 const params = new URLSearchParams(location.search);
 const account = { email: "dev@example.com", provider: "Google" };
@@ -92,10 +97,12 @@ function sample(port: number, populated = true, app = false): Running {
   }
   return service;
 }
-function appSample(base: Snapshot, port: number): Snapshot {
-  return { ...base, state: "running", source: "app", cli_state: base.state, service: sample(port, false, true),
+function alternateSample(base: Snapshot, port: number, source: "app" | "browser"): Snapshot {
+  return { ...base, state: "running", source, cli_state: base.state, service: sample(port, false, source === "app"),
     checked_ms: 2, revision: crypto.randomUUID() };
 }
+
+const demoBrowser = { email: null, profile: "Engineering", region: "us-east-1" };
 
 function initial(): Snapshot {
   const mode = params.get("cli");
@@ -103,11 +110,31 @@ function initial(): Snapshot {
   if (!demo) return base;
   if (mode === "changed") base.state = mode;
   if (mode === "signed_out" || mode === "missing") { base.state = mode; base.identity = null; }
-  if (params.get("source") === "app") return appSample(base, 8337);
+  const source = params.get("source");
+  if (source === "browser" || params.get("browser") === "saved") base.browser = demoBrowser;
+  if (source === "app" || source === "browser") return alternateSample(base, 8337, source);
   if (mode === "ready" || base.state !== "ready") return base;
   return { ...base, state: "running", service: sample(8337), checked_ms: 2 };
 }
 let simulated = initial();
+
+export async function beginLogin(id: string, startUrl: string, region: string): Promise<LoginDevice> {
+  if (!demo) return invoke("browser_login", { action: "begin", id, startUrl, region });
+  return { id, code: "DEMO-1234", expires_in: 300, opened: false };
+}
+
+export async function loginAction(action: "open" | "cancel", id: string): Promise<void> {
+  if (!demo) await invoke("browser_login", { action, id });
+}
+
+export async function loginProgress(id: string, index?: number): Promise<LoginResult> {
+  if (!demo) return invoke("browser_login", index == null ? { action: "poll", id } : { action: "select", id, index });
+  const profiles = [{ name: demoBrowser.profile, region: demoBrowser.region }, { name: "Design", region: "eu-west-1" }];
+  if (index == null) return { state: "profiles", profiles };
+  const { name, region } = profiles[index];
+  simulated = { ...simulated, browser: { ...demoBrowser, profile: name, region }, revision: crypto.randomUUID() };
+  return { state: "done" };
+}
 
 export async function readAppIdentity(): Promise<AppIdentity> {
   if (!demo) {
@@ -160,7 +187,11 @@ export async function command(action: Command, port?: number, revision?: string,
   } else if (action === "start_app") {
     if (simulated.service || simulated.revision !== revision || !pairing) throw new Error("代理状态已变化");
     await new Promise(resolve => setTimeout(resolve, 560));
-    simulated = appSample(simulated, port ?? 8337);
+    simulated = alternateSample(simulated, port ?? 8337, "app");
+  } else if (action === "start_browser" || action === "forget_browser") {
+    if (simulated.service || simulated.revision !== revision || !simulated.browser) throw new Error("代理状态已变化");
+    simulated = action === "forget_browser" ? { ...simulated, browser: null, revision: crypto.randomUUID() }
+      : alternateSample(simulated, port ?? 8337, "browser");
   } else if (action === "start") {
     await new Promise(resolve => setTimeout(resolve, 560));
     simulated = { ...simulated, service: sample(port ?? 8337, false),

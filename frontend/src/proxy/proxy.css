@@ -112,6 +112,27 @@
 .kp-identity p small {margin-top:2px;}
 .kp-identity-note {margin-top:13px;font-size:13px;line-height:1.6;}
 .kp-identity-note p {margin-bottom:3px;}
+.kp-browser .kp-between:not(:first-child) {margin-top:10px;}
+.kp-browser .kp-button svg {color:currentColor;}
+.kp-browser [role=alert] {color:var(--danger);}
+.kp-login {
+  position:fixed;inset:0;margin:auto;width:min(385px,calc(100% - 28px));
+  max-height:calc(100dvh - 32px);overflow:auto;padding:18px 20px 20px;
+  border-radius:17px;box-shadow:0 6px 24px #0f0c1f30;background:var(--sheet);
+  color:var(--label);font-size:13px;line-height:1.55;overflow-wrap:anywhere;
+}
+.kp-login::backdrop {background:#12102466;}
+.kp-login .kp-between {flex-wrap:nowrap;}
+.kp-login .kp-icon {margin-right:-6px;}
+.kp-panel .kp-login h2 {font-size:18px;letter-spacing:-.4px;}
+.kp-login p,.kp-login small {margin-top:9px;}
+.kp-login form label {display:block;margin-top:13px;font-weight:550;}
+.kp-login form input {display:block;width:100%;margin-top:5px;padding:10px 12px;background:var(--well);border-radius:9px;font-weight:400;}
+.kp-login input[type=radio] {accent-color:var(--accent);}
+.kp-login .kp-line {cursor:pointer;}
+.kp-login .kp-line small {margin-top:0;}
+.kp-login .kp-device-code {display:block;white-space:normal;word-break:break-all;text-align:center;font-size:24px;letter-spacing:2px;background:var(--hint-bg);color:var(--accent);padding:13px 5px;margin-top:13px;border-radius:10px;}
+.kp-login .kp-wait {display:flex;gap:7px;align-items:center;justify-content:center;font-size:12px;color:var(--hint);}
 .kp-pairing {font-size:13px;line-height:1.55;overflow-wrap:anywhere;}
 .kp-experimental {margin:12px 0;padding:10px 12px;border-radius:10px;background:color-mix(in srgb,var(--warn) 8%,var(--sheet));}
 .kp-experimental strong {color:var(--warn);}

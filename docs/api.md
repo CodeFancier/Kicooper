@@ -62,7 +62,7 @@ For follow-ups, send the earlier messages along with the new question. Kicooper 
 
 ## Choosing a model
 
-Use `kiro-default` to follow the active backend. In CLI mode, you can also send an ID from `GET /v1/models`. Check **用量查询** to see which model handled a request.
+Use `kiro-default` to follow the active backend. With a CLI or Kicooper login, you can also send an ID from `GET /v1/models`. Check **用量查询** to see which model handled a request.
 
 ### Claude Code and CC Switch
 
@@ -105,6 +105,6 @@ Kiro reports credits rather than exact token counts. The Responses `usage` field
 
 - **400** — Check the model ID, text history, request fields and required headers. For APP mode, also check the prompt size and IDE context references.
 - **401** — Check the [current key](../README.md#faq). Requests with an `Origin` or `Sec-Fetch-Site` header are rejected even with a valid key.
-- **429** — Wait for an active request to finish. CLI mode handles two requests at a time. APP mode handles one.
+- **429** — Wait for an active request to finish. CLI and Kicooper sign-ins support two requests at a time. APP mode handles one.
 
 Open **运行日志** to see the protocol, model, outcome and duration. Kicooper keeps the latest 200 events in memory across proxy restarts and clears them when you quit. Only the desktop app can read these logs. They exclude API keys, account details, prompts, replies and raw CLI output.

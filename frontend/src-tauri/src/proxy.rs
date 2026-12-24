@@ -1,6 +1,8 @@
-//! Desktop proxy state. Kiro sign-in stays inside the selected upstream.
+//! Only one explicitly chosen account source can own the loopback proxy.
+pub(crate) mod login;
 use kicooper::{
     account_usage, app_identity,
+    browser::Account,
     cli_identity::{self, Identity},
     cli_proxy::Proxy,
     runtime_log::RuntimeLog,
@@ -39,6 +41,10 @@ struct Controller {
     binary: Option<PathBuf>,
     identity: Option<Identity>,
     active: Option<Proxy>,
+    browser: Option<Account>,
+    browser_error: Option<&'static str>,
+    restored: bool,
+    attempt: Option<login::Attempt>,
     revision: String,
     notice: Option<&'static str>,
     log: RuntimeLog,
@@ -52,14 +58,34 @@ impl Controller {
         self.active.as_ref().is_some_and(Proxy::uses_app)
     }
 
+    fn uses_browser(&self) -> bool {
+        self.active.as_ref().is_some_and(Proxy::uses_browser)
+    }
+
+    async fn restore_browser(&mut self) {
+        if self.restored {
+            return;
+        }
+        match Account::restore().await {
+            Ok(account) => {
+                self.browser = account;
+                self.browser_error = None;
+            }
+            Err(error) => self.browser_error = Some(error),
+        }
+        self.restored = true;
+    }
+
     async fn shutdown(&mut self) {
         if let Some(proxy) = self.active.take() {
-            if proxy.uses_app() {
+            if proxy.uses_app() || proxy.uses_browser() {
                 self.last_read = None;
             }
             if !proxy.running() {
                 self.log.warn(if proxy.uses_app() {
                     "Kiro APP 连接已断开，请重新配对"
+                } else if proxy.uses_browser() {
+                    "代理已中断，请检查 Kicooper 授权"
                 } else {
                     "代理已中断，请重新确认 CLI 登录状态"
                 });
@@ -73,7 +99,7 @@ impl Controller {
     async fn scan(&mut self) {
         // IDE prompts frequently cause window focus events. An unrelated CLI
         // switch, slow login check or missing binary must not interrupt them.
-        if self.uses_app() {
+        if self.uses_app() || self.uses_browser() {
             return;
         }
         let binary = cli_identity::locate();
@@ -143,6 +169,7 @@ impl Controller {
         let identity = self.identity.as_ref();
         let account = identity.map(Identity::public_profile);
         let app = self.uses_app();
+        let browser = self.uses_browser();
         let cli_state = if self.binary.is_none() {
             "missing"
         } else if identity.is_none() {
@@ -151,19 +178,21 @@ impl Controller {
             "unknown"
         } else if self.changed {
             "changed"
-        } else if self.active.is_some() && !app {
+        } else if self.active.is_some() && !app && !browser {
             "running"
         } else {
             "ready"
         };
-        json!({"state":if app { "running" } else { cli_state }, "cli_state":cli_state,
-            "source":if app { "app" } else { "cli" },
+        json!({"state":if self.active.is_some() { "running" } else { cli_state }, "cli_state":cli_state,
+            "source":if app { "app" } else if browser { "browser" } else { "cli" },
+            "browser":self.browser.as_ref().map(Account::public_profile), "browser_error":self.browser_error,
             "identity":account,"revision":self.revision,"notice":self.notice,
             "service": self.active.as_ref().map(Proxy::snapshot), "checked_ms":self.last_check_ms})
     }
 
     async fn activate(&mut self, proxy: Proxy) -> Result<(), String> {
-        if !proxy.uses_app() {
+        self.attempt = None;
+        if !proxy.uses_app() && !proxy.uses_browser() {
             self.changed = false;
         }
         self.active = Some(proxy);
@@ -203,7 +232,41 @@ impl Controller {
         if !matches!(action, "status" | "scan") && revision != Some(self.revision.as_str()) {
             return Err("代理状态已变化，请刷新后重试".into());
         }
+        if action == "scan" && self.browser_error.is_some() {
+            self.restored = false;
+        }
+        self.restore_browser().await;
         match action {
+            "start_browser" => {
+                if self.active.is_some() {
+                    return Err("请先停止当前代理".into());
+                }
+                let port = port.unwrap_or(8337);
+                if port < 1024 {
+                    return Err("请使用 1024 至 65535 之间的端口".into());
+                }
+                let account = self.browser.clone().ok_or("请先在 Kicooper 中登录")?;
+                let binary = cli_identity::installed()
+                    .ok_or("请在默认目录安装官方 Kiro CLI 3.9 或以上版本")?;
+                let proxy =
+                    Proxy::start_browser(binary.clone(), account, port, self.log.clone()).await?;
+                self.binary = Some(binary);
+                self.activate(proxy).await?;
+                self.log.info("已使用 Kicooper 登录账户启动代理");
+            }
+            "forget_browser" => {
+                if self.active.is_some() {
+                    return Err("请先停止当前代理".into());
+                }
+                if self.browser.is_none() && self.browser_error.is_none() {
+                    return Err("没有已保存的 Kicooper 账户".into());
+                }
+                Account::forget(self.browser.as_ref()).await?;
+                self.browser = None;
+                self.browser_error = None;
+                self.attempt = None;
+                self.revision = Uuid::new_v4().to_string();
+            }
             "status" => {
                 let interval = if self.active.is_some() { 30 } else { 60 };
                 if self
@@ -240,7 +303,7 @@ impl Controller {
             _ => return Err("未知代理操作".into()),
         }
         if self.active.as_ref().is_some_and(|p| !p.running()) {
-            if !self.uses_app() {
+            if !self.uses_app() && !self.uses_browser() {
                 self.changed = true;
             }
             self.shutdown().await;
@@ -332,17 +395,29 @@ pub(crate) async fn proxy_account_usage(
     state: State<'_, DesktopProxy>,
     revision: String,
 ) -> Result<Value, &'static str> {
-    let (binary, identity) = {
+    let (binary, browser, identity) = {
         let controller = state.0.lock().await;
-        if controller.uses_app() || controller.revision != revision || controller.changed {
-            return Err("请重新确认 Kiro CLI 账户");
+        if controller.uses_app() || controller.revision != revision {
+            return Err("账户或代理状态已变化，请刷新后重试");
         }
+        let browser = if controller.uses_browser() {
+            Some(controller.browser.clone().ok_or("请先在 Kicooper 中登录")?)
+        } else {
+            if controller.changed {
+                return Err("请重新确认 Kiro CLI 账户");
+            }
+            None
+        };
         (
             controller.binary.clone().ok_or("未找到 Kiro CLI")?,
-            controller.identity.clone().ok_or("请先登录 Kiro CLI")?,
+            browser,
+            controller.identity.clone(),
         )
     };
-    let usage = account_usage::read(&binary, &identity).await?;
+    let usage = match browser {
+        Some(account) => account_usage::read_browser(&binary, &account).await?,
+        None => account_usage::read(&binary, &identity.ok_or("请先登录 Kiro CLI")?).await?,
+    };
     if state.0.lock().await.revision != revision {
         return Err("账户或代理状态已变化，请刷新后重试");
     }

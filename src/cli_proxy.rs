@@ -1,10 +1,13 @@
 //! Authenticated loopback adapter. A running proxy is bound to one source.
+#[cfg(all(test, unix))]
+mod browser_tests;
 mod discovery;
 
 use crate::{
     Checked,
     acp::{self, Event, Session},
     app_bridge::{self, Bridge},
+    browser::Account,
     cli_identity::{CHANGED, Identity},
     output::Output,
     request::{Protocol, prompt, validate},
@@ -52,6 +55,10 @@ enum Upstream {
     Cli {
         binary: PathBuf,
         identity: Box<Identity>,
+    },
+    Browser {
+        binary: PathBuf,
+        account: Account,
     },
     App(Bridge),
 }
@@ -173,6 +180,28 @@ impl Proxy {
         matches!(self.server.upstream, Upstream::App(_))
     }
 
+    pub fn uses_browser(&self) -> bool {
+        matches!(self.server.upstream, Upstream::Browser { .. })
+    }
+
+    pub async fn start_browser(
+        binary: PathBuf,
+        account: Account,
+        port: u16,
+        log: RuntimeLog,
+    ) -> Checked<Self> {
+        let listener = Self::bind(port).await?;
+        let session = Session::connect(&binary, Some(&account)).await?;
+        let (stop, _) = watch::channel(false);
+        Self::serve(
+            listener,
+            Upstream::Browser { binary, account },
+            Some(session),
+            stop,
+            log,
+        )
+    }
+
     /// Pair only on an explicit user action. Never start the CLI as a fallback.
     pub async fn start_app(
         config: PathBuf,
@@ -197,7 +226,7 @@ impl Proxy {
         log: RuntimeLog,
     ) -> Checked<Self> {
         let listener = Self::bind(port).await?;
-        let session = Session::connect(&binary).await?;
+        let session = Session::connect(&binary, None).await?;
         identity.verify(&binary).await?;
         let (stop, _) = watch::channel(false);
         Self::serve(
@@ -416,10 +445,10 @@ async fn endpoint_usage(
 }
 
 async fn list(State(s): State<Shared>, headers: HeaderMap) -> Json<Value> {
-    let owner = if matches!(s.upstream, Upstream::App(_)) {
-        "kiro-app"
-    } else {
-        "kiro-cli"
+    let owner = match s.upstream {
+        Upstream::App(_) => "kiro-app",
+        Upstream::Browser { .. } => "kiro-browser",
+        Upstream::Cli { .. } => "kiro-cli",
     };
     let discovery = headers.contains_key("anthropic-version");
     let data: Vec<_> = s
@@ -474,7 +503,7 @@ impl Outcome {
         // Keep recent activity free of prompt text and CLI diagnostics.
         Self::Failed(match error {
             acp::TIMEOUT | app_bridge::TIMEOUT => "timeout",
-            acp::LOGIN => "upstream_auth",
+            acp::LOGIN | acp::BROWSER_LOGIN | acp::NO_CALLBACK => "upstream_auth",
             acp::DENIED => "tool_denied",
             app_bridge::TOOLS => "app_tool_output",
             app_bridge::DECLINED => "declined",
@@ -599,7 +628,7 @@ async fn generate(s: Shared, p: Protocol, req: Request) -> Response {
             return error_response(p, StatusCode::BAD_REQUEST, e);
         }
     };
-    let (binary, identity) = match &s.upstream {
+    let (binary, browser) = match &s.upstream {
         Upstream::App(app) => {
             if !app_bridge::plain_text(&text) {
                 turn.outcome = Outcome::Failed("unsupported_input");
@@ -621,12 +650,16 @@ async fn generate(s: Shared, p: Protocol, req: Request) -> Response {
             };
             return deliver(turn, stream, events).await;
         }
-        Upstream::Cli { binary, identity } => (binary, identity),
+        Upstream::Cli { binary, .. } => (binary, None),
+        Upstream::Browser { binary, account } => (binary, Some(account)),
     };
-    let mut session = match Session::connect(binary).await {
+    let mut session = match Session::connect(binary, browser).await {
         Ok(session) => session,
         Err(e) => {
-            turn.outcome = Outcome::Failed("connection");
+            turn.outcome = match e {
+                acp::BROWSER_LOGIN | acp::NO_CALLBACK => Outcome::Failed("upstream_auth"),
+                _ => Outcome::Failed("connection"),
+            };
             return error_response(p, StatusCode::BAD_GATEWAY, e);
         }
     };
@@ -653,7 +686,9 @@ async fn generate(s: Shared, p: Protocol, req: Request) -> Response {
         return error_response(p, StatusCode::BAD_REQUEST, e);
     }
     // Check after session creation, immediately before any user input is sent.
-    if identity.verify(binary).await.is_err() {
+    if let Upstream::Cli { identity, .. } = &s.upstream
+        && identity.verify(binary).await.is_err()
+    {
         turn.outcome = Outcome::Failed("identity");
         s.stop.send_replace(true);
         return error_response(p, StatusCode::SERVICE_UNAVAILABLE, CHANGED);

@@ -1,5 +1,5 @@
 //! Account-wide credits for the desktop UI. Keep them separate from proxy counters.
-use crate::{Checked, acp, cli_identity::Identity};
+use crate::{Checked, acp, browser::Account, cli_identity::Identity};
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -8,7 +8,7 @@ const UNAVAILABLE: &str = "未能读取账户用量，请检查网络和 Kiro CL
 /// Only release a result for the login that the desktop user saw when opening the view.
 pub async fn read(binary: &Path, expected: &Identity) -> Checked<Value> {
     expected.verify(binary).await?;
-    let reply = acp::Session::account_usage(binary)
+    let reply = acp::Session::account_usage(binary, None)
         .await
         .map_err(|e| match e {
             acp::LOGIN => "请先运行 kiro-cli login 登录",
@@ -16,6 +16,18 @@ pub async fn read(binary: &Path, expected: &Identity) -> Checked<Value> {
             _ => UNAVAILABLE,
         })?;
     expected.verify(binary).await?;
+    parse(&reply)
+}
+
+/// The browser account is pinned to this ACP process. Never inspect the CLI login.
+pub async fn read_browser(binary: &Path, account: &Account) -> Checked<Value> {
+    let reply = acp::Session::account_usage(binary, Some(account))
+        .await
+        .map_err(|e| match e {
+            acp::BROWSER_LOGIN | acp::NO_CALLBACK => e,
+            acp::TIMEOUT => "读取账户用量超时，请重试",
+            _ => UNAVAILABLE,
+        })?;
     parse(&reply)
 }
 
