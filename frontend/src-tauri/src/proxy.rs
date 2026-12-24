@@ -1,4 +1,4 @@
-//! UI state for the CLI-backed proxy. No upstream credentials enter the WebView.
+//! Desktop proxy state. Kiro sign-in stays inside the selected upstream.
 use kicooper::{
     account_usage, app_identity,
     cli_identity::{self, Identity},
@@ -48,10 +48,21 @@ struct Controller {
 }
 
 impl Controller {
+    fn uses_app(&self) -> bool {
+        self.active.as_ref().is_some_and(Proxy::uses_app)
+    }
+
     async fn shutdown(&mut self) {
         if let Some(proxy) = self.active.take() {
+            if proxy.uses_app() {
+                self.last_read = None;
+            }
             if !proxy.running() {
-                self.log.warn("代理已中断，请重新确认 CLI 登录状态");
+                self.log.warn(if proxy.uses_app() {
+                    "Kiro APP 连接已断开，请重新配对"
+                } else {
+                    "代理已中断，请重新确认 CLI 登录状态"
+                });
             }
             proxy.stop().await;
         }
@@ -60,6 +71,11 @@ impl Controller {
     }
 
     async fn scan(&mut self) {
+        // IDE prompts frequently cause window focus events. An unrelated CLI
+        // switch, slow login check or missing binary must not interrupt them.
+        if self.uses_app() {
+            return;
+        }
         let binary = cli_identity::locate();
         let (identity, notice) = match binary.as_deref() {
             None => (None, Some("未找到 Kiro CLI，请先安装官方 CLI")),
@@ -102,7 +118,7 @@ impl Controller {
     }
 
     async fn check_models(&mut self) -> Result<(), &'static str> {
-        let proxy = self.active.as_ref().ok_or("请先启动 CLI 代理")?;
+        let proxy = self.active.as_ref().ok_or("请先启动代理")?;
         let start = Instant::now();
         let models: Value = local_client()
             .map_err(|_| "无法创建本机连接")?
@@ -117,7 +133,7 @@ impl Controller {
             .await
             .map_err(|_| "模型清单格式异常")?;
         if models["data"][0]["id"] != "kiro-default" {
-            return Err("未找到 CLI 默认模型");
+            return Err("未找到默认模型");
         }
         self.last_check_ms = Some(start.elapsed().as_millis());
         Ok(())
@@ -126,7 +142,8 @@ impl Controller {
     fn view(&self) -> Value {
         let identity = self.identity.as_ref();
         let account = identity.map(Identity::public_profile);
-        let state = if self.binary.is_none() {
+        let app = self.uses_app();
+        let cli_state = if self.binary.is_none() {
             "missing"
         } else if identity.is_none() {
             "signed_out"
@@ -134,13 +151,47 @@ impl Controller {
             "unknown"
         } else if self.changed {
             "changed"
-        } else if self.active.is_some() {
+        } else if self.active.is_some() && !app {
             "running"
         } else {
             "ready"
         };
-        json!({"state":state,"identity":account,"revision":self.revision,"notice":self.notice,
+        json!({"state":if app { "running" } else { cli_state }, "cli_state":cli_state,
+            "source":if app { "app" } else { "cli" },
+            "identity":account,"revision":self.revision,"notice":self.notice,
             "service": self.active.as_ref().map(Proxy::snapshot), "checked_ms":self.last_check_ms})
+    }
+
+    async fn activate(&mut self, proxy: Proxy) -> Result<(), String> {
+        if !proxy.uses_app() {
+            self.changed = false;
+        }
+        self.active = Some(proxy);
+        self.revision = Uuid::new_v4().to_string();
+        if let Err(error) = self.check().await {
+            self.shutdown().await;
+            return Err(error.into());
+        }
+        Ok(())
+    }
+
+    async fn start_app(
+        &mut self,
+        config: PathBuf,
+        revision: Option<&str>,
+        port: u16,
+        pairing: &str,
+    ) -> Result<Value, String> {
+        if self.active.is_some() || revision != Some(self.revision.as_str()) {
+            return Err("代理状态已变化，请刷新后重试".into());
+        }
+        if port < 1024 {
+            return Err("请使用 1024 至 65535 之间的端口".into());
+        }
+        let proxy = Proxy::start_app(config, pairing, port, self.log.clone()).await?;
+        self.activate(proxy).await?;
+        self.log.info("已连接 Kiro APP，请在 IDE 中逐次确认请求");
+        Ok(self.view())
     }
 
     async fn execute(
@@ -183,19 +234,15 @@ impl Controller {
                 let proxy = Proxy::start_with_log(binary, account, port, self.log.clone())
                     .await
                     .inspect_err(|e| self.log.error(e))?;
-                self.active = Some(proxy);
-                self.changed = false;
-                self.revision = Uuid::new_v4().to_string();
-                if let Err(error) = self.check().await {
-                    self.shutdown().await;
-                    return Err(error.into());
-                }
+                self.activate(proxy).await?;
             }
             "check" => self.check().await?,
             _ => return Err("未知代理操作".into()),
         }
         if self.active.as_ref().is_some_and(|p| !p.running()) {
-            self.changed = true;
+            if !self.uses_app() {
+                self.changed = true;
+            }
             self.shutdown().await;
         }
         Ok(self.view())
@@ -204,17 +251,52 @@ impl Controller {
 
 #[tauri::command]
 pub(crate) async fn proxy_action(
+    app: tauri::AppHandle,
     state: State<'_, DesktopProxy>,
     action: String,
     revision: Option<String>,
     port: Option<u16>,
+    pairing: Option<String>,
 ) -> Result<Value, String> {
+    if action == "start_app" {
+        let config = app
+            .path()
+            .config_dir()
+            .map_err(|_| "无法读取 Kiro APP 账户记录")?;
+        return state
+            .0
+            .lock()
+            .await
+            .start_app(
+                config,
+                revision.as_deref(),
+                port.unwrap_or(8337),
+                pairing.as_deref().ok_or("请填写配对码")?,
+            )
+            .await;
+    }
     state
         .0
         .lock()
         .await
         .execute(&action, revision.as_deref(), port)
         .await
+}
+
+// The WebView cannot choose a destination, overwrite a file or install an extension.
+#[tauri::command]
+pub(crate) fn save_kiro_extension(app: tauri::AppHandle) -> Result<String, &'static str> {
+    use std::{fs::File, io::Write};
+    const ERROR: &str = "无法保存扩展，请检查下载文件夹的写入权限";
+    const PACKAGE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/kicooper-kiro.vsix"));
+    let downloads = app.path().download_dir().map_err(|_| ERROR)?;
+    let name = format!(
+        "Kicooper-Bridge-{}.vsix",
+        &Uuid::new_v4().simple().to_string()[..8]
+    );
+    let mut file = File::create_new(downloads.join(&name)).map_err(|_| ERROR)?;
+    file.write_all(PACKAGE).map_err(|_| ERROR)?;
+    Ok(name)
 }
 
 // Reading diagnostics must not wait for a login scan or startup to finish.
@@ -252,7 +334,7 @@ pub(crate) async fn proxy_account_usage(
 ) -> Result<Value, &'static str> {
     let (binary, identity) = {
         let controller = state.0.lock().await;
-        if controller.revision != revision || controller.changed {
+        if controller.uses_app() || controller.revision != revision || controller.changed {
             return Err("请重新确认 Kiro CLI 账户");
         }
         (
@@ -345,9 +427,17 @@ pub(crate) async fn proxy_text(
         Some("Kiro CLI tool use and client operations are disabled") => {
             "该请求需要工具，文本代理已拦截"
         }
-        Some("unknown CLI model") => "所选模型不可用，请重新连接或使用默认模型",
+        Some("Kiro APP request declined") => "已在 Kiro 中拒绝本次请求",
+        Some("Kiro APP timeout") => "Kiro APP 等待超时，请检查 IDE 会话",
+        Some("Kiro APP tool output is not supported") => "APP 会话使用了工具，已丢弃回复",
+        Some("Kiro APP bridge disconnected" | "Kiro APP could not confirm a text reply") => {
+            "无法核对 Kiro APP 回复，请检查 IDE 会话并重新配对"
+        }
+        Some("unknown model, choose an ID from GET /v1/models") => {
+            "所选模型不可用，请重新连接或使用默认模型"
+        }
         Some("Kiro CLI timeout") => "Kiro CLI 响应超时，未自动重试",
-        _ => "未获得文本回复，请检查 CLI 登录、模型和最近活动",
+        _ => "未获得文本回复，请检查账户、模型和最近活动",
     }
     .into())
 }

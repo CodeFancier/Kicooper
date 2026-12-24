@@ -1,5 +1,5 @@
-//! Display-only Kiro IDE metadata. The IDE can retain this snapshot after
-//! sign-out, so it must never authorize a proxy or stand in for CLI identity.
+//! Kiro can retain a snapshot after sign-out. Use it for display and to veto
+//! changed accounts, never as authorization or as a substitute for IDE pairing.
 mod usage_log;
 
 use crate::cli_identity::{Identity, valid_profile_arn};
@@ -23,7 +23,7 @@ const ACCOUNT_QUERY: &str = r#"
                 THEN json_extract(doc, '$.userInfo.email') END,
            json_extract(doc, '$."kiro.resourceNotifications.usageState".timestamp'),
            CASE WHEN json_type(doc, '$.userInfo.userId') = 'text'
-                THEN length(trim(json_extract(doc, '$.userInfo.userId'))) > 0 ELSE 0 END
+                THEN nullif(trim(json_extract(doc, '$.userInfo.userId')), '') END
       FROM (SELECT CAST(value AS TEXT) AS doc FROM ItemTable
             WHERE key IN ('kiro.kiroAgent', 'kiro.kiroagent'))
 "#;
@@ -32,7 +32,7 @@ struct Record {
     kind: Option<String>,
     email: Option<String>,
     synced_ms: Option<i64>,
-    has_user_id: bool,
+    user_id: Option<String>,
 }
 
 fn query(path: &Path) -> rusqlite::Result<Option<Record>> {
@@ -52,7 +52,7 @@ fn query(path: &Path) -> rusqlite::Result<Option<Record>> {
                 .get::<_, i64>(2)
                 .ok()
                 .filter(|ms| (1_000_000_000_000..10_000_000_000_000).contains(ms)),
-            has_user_id: row.get(3)?,
+            user_id: row.get(3)?,
         })
     })
     .optional()
@@ -133,20 +133,41 @@ pub fn read(config_dir: &Path) -> Value {
 
 /// Optionally compare against a snapshot from the existing CLI scan.
 pub fn read_with_cli(config_dir: &Path, cli: Option<(&Identity, &str)>) -> Value {
+    snapshot(config_dir, cli).0
+}
+
+// Private, full-length values for detecting changes. Never compare the short
+// UI label or assume the same profile represents the same person.
+#[derive(PartialEq, Eq)]
+pub(crate) struct Account {
+    user: Option<String>,
+    email: Option<String>,
+    profile: Option<String>,
+}
+
+pub(crate) async fn account(config_dir: &Path) -> Option<Account> {
+    let path = config_dir.to_owned();
+    tokio::task::spawn_blocking(move || snapshot(&path, None).1)
+        .await
+        .ok()?
+}
+
+fn snapshot(config_dir: &Path, cli: Option<(&Identity, &str)>) -> (Value, Option<Account>) {
+    let unavailable = |state| (empty(state), None);
     let storage = config_dir.join("Kiro/User/globalStorage");
     let path = storage.join("state.vscdb");
     match path.symlink_metadata() {
         Ok(meta) if meta.is_file() => (),
-        Err(e) if e.kind() == ErrorKind::NotFound => return empty("missing"),
-        _ => return empty("unknown"),
+        Err(e) if e.kind() == ErrorKind::NotFound => return unavailable("missing"),
+        _ => return unavailable("unknown"),
     }
     let record = match query(&path) {
         Ok(Some(record)) => record,
-        Ok(None) => return empty("missing"),
-        Err(_) => return empty("unknown"),
+        Ok(None) => return unavailable("missing"),
+        Err(_) => return unavailable("unknown"),
     };
     match record.kind.as_deref() {
-        Some("null") => return empty("signed_out"),
+        Some("null") => return unavailable("signed_out"),
         // Kiro 1.7.76 stores the usage snapshot without userInfo. Only this
         // shape can use the log. Never override an explicit null or a read error.
         None if let Some(synced_ms) = record.synced_ms => {
@@ -163,10 +184,21 @@ pub fn read_with_cli(config_dir: &Path, cli: Option<(&Identity, &str)>) -> Value
                 "account_label":usage.as_ref().map(|u| account_label(&u.user)),
                 "email":null, "profile_name":profile.name, "synced_ms":synced_ms
             });
-            return compare_profile(view, arn, cli);
+            let view = compare_profile(view, arn, cli);
+            let account = usage.and_then(|u| {
+                if profile.arn.is_some() && profile.arn != u.profile_arn {
+                    return None;
+                }
+                Some(Account {
+                    user: Some(u.user),
+                    email: None,
+                    profile: u.profile_arn,
+                })
+            });
+            return (view, account);
         }
         Some("object") => (),
-        _ => return empty("unknown"),
+        _ => return unavailable("unknown"),
     }
     let email = record
         .email
@@ -175,15 +207,23 @@ pub fn read_with_cli(config_dir: &Path, cli: Option<(&Identity, &str)>) -> Value
         .filter(|s| crate::cli_identity::valid_email(s) && !s.contains(['*', '…']));
     // The separate profile file may survive a switch. It is a label only,
     // never evidence of a login or of the email's authentication provider.
-    if email.is_none() && !record.has_user_id {
-        return empty("unknown");
+    if email.is_none() && record.user_id.is_none() {
+        return unavailable("unknown");
     }
     let profile = profile(&storage).unwrap_or_default();
     if email.is_none() && profile.name.is_none() && profile.arn.is_none() {
-        return empty("unknown");
+        return unavailable("unknown");
     }
     let view = json!({"state":"cached", "email":email, "profile_name":profile.name, "synced_ms":record.synced_ms});
-    compare_profile(view, profile.arn.as_deref(), cli)
+    let view = compare_profile(view, profile.arn.as_deref(), cli);
+    (
+        view,
+        email.map(|address| Account {
+            user: record.user_id,
+            email: Some(address.to_owned()),
+            profile: profile.arn,
+        }),
+    )
 }
 
 #[cfg(test)]

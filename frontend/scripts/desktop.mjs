@@ -84,6 +84,9 @@ export function buildDesktop(root, platform, run, rustVersion) {
   const native = readdirSync(join(root, "src-tauri")).filter(name => name !== "target" && name !== "gen");
   const inputs = fingerprint(root, [
     "../src", "../Cargo.toml", "../Cargo.lock", "../.cargo", ".cargo",
+    "../LICENSE", "../kiro-extension/package.js", "../kiro-extension/package.json",
+    "../kiro-extension/README.md", "../kiro-extension/extension.js",
+    "../kiro-extension/bridge.js", "../kiro-extension/transcript.js",
     ...native.map(name => join("src-tauri", name)),
   ], [frontendInputs(root), platform, compiler, environment(/^(RUST|CARGO_|TAURI_|MACOSX_|SDKROOT$)/)]);
   const output = () => {

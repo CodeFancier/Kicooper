@@ -329,6 +329,149 @@ test("APP reads refresh independently, discard stale responses and keep the runn
   assert.doesNotMatch(await page.evaluate(() => JSON.stringify(localStorage)), /example.com/);
 });
 
+const pairingCode = "KCP1:49999:" + "a".repeat(32) + ":" + "b".repeat(32);
+
+async function openAppSetup(page) {
+  await page.getByTitle("Kiro 账户").click();
+  await page.getByRole("button", { name: /使用 APP 启动代理/ }).click();
+  await page.getByRole("heading", { name: "APP 代理" }).waitFor();
+}
+
+test("APP pairing requires a local account and a stopped proxy", async t => {
+  const page = await preview(t, "?cli=signed_out&app=usage_only", "等待 CLI 登录");
+  await openAppSetup(page);
+  assert.ok(await page.getByLabel("APP 配对码").isDisabled());
+  assert.ok(await page.getByRole("button", { name: "配对并启动" }).isDisabled());
+  await page.goto(origin);
+  await page.getByRole("button", { name: /dev@example.com.*CLI/ }).click();
+  await page.getByText(/先在主页停止 CLI 代理/).waitFor();
+  assert.equal(await page.getByRole("button", { name: /使用 APP 启动代理/ }).count(), 0);
+});
+
+test("APP pairing works without CLI and uses the IDE model and local-only stats", async t => {
+  const page = await preview(t, "?cli=missing&app=identified", "未找到 Kiro CLI");
+  const button = name => page.getByRole("button", { name, exact: true });
+  await button("通过 Kiro APP 配对，无需 CLI").click();
+  await page.getByText(/扩展不提供沙盒隔离/).waitFor();
+  assert.ok(await button("保存 Kiro 扩展").isDisabled());
+  await capture(page, "kicooper-pairing");
+  await page.getByLabel("APP 配对码").fill(pairingCode);
+  await button("配对并启动").click();
+  await page.getByRole("switch", { name: "停止代理" }).waitFor();
+  await page.getByRole("button", { name: /已配对 Kiro 扩展.*APP/ }).waitFor();
+  await capture(page, "kicooper-app-running");
+  await button("Kiro APP 当前模型").click();
+  assert.ok(await page.getByRole("radio", { name: "Kiro APP 当前模型" }).isChecked());
+  await button("返回主页").click();
+  await openQuickConnect(page);
+  assert.doesNotMatch(await page.locator(".kp-body").innerText(), /CLI/);
+  await button("Responses").click();
+  assert.match(await page.locator("pre").innerText(), /"stream":false/);
+  await button("返回主页").click();
+  await button("单轮对话").click();
+  await page.getByText(/请在 Kiro 中确认请求/).waitFor();
+  assert.equal(await page.locator("option:checked").innerText(), "Kiro APP 当前模型");
+  await button("返回主页").click();
+  await button("用量查询").click();
+  await page.getByText(/仅显示本机统计/).waitFor();
+  assert.equal(await page.getByRole("button", { name: "刷新账户用量" }).count(), 0);
+  await button("返回主页").click();
+  await page.getByRole("switch", { name: "停止代理" }).click();
+  await page.getByRole("heading", { name: "未找到 Kiro CLI" }).waitFor();
+});
+
+test("desktop APP pairing protects the code, ignores stale polls and never falls back to CLI", async t => {
+  const page = await browser.newPage({ viewport: { width: 440, height: 600 }, reducedMotion: "reduce" });
+  t.after(() => page.close());
+  page.setDefaultTimeout(6000);
+  await page.clock.install();
+  await page.addInitScript(code => {
+    window.isTauri = true;
+    localStorage.setItem("kp.auto", "on");
+    localStorage.setItem("kp.port", "8531");
+    window.starts = [];
+    window.actions = [];
+    window.__TAURI_INTERNALS__ = {
+      async invoke(command, args) {
+        if (command === "save_kiro_extension") return "Kicooper-Bridge-demo.vsix";
+        if (command === "proxy_app_identity") return {
+          state: "cached", email: "work@example.com", profile_match: true, cli_revision: "active",
+        };
+        if (command !== "proxy_action") throw new Error(command);
+        const { action, pairing, revision, port } = args;
+        window.actions.push(action);
+        if (action === "start_app") {
+          window.starts.push({ valid: code === pairing, revision, port });
+          if (window.starts.length === 1) throw "private error " + pairing;
+          window.running = true;
+        } else if (pairing !== undefined) window.leaked = true;
+        if (action === "stop") window.running = false;
+        const ready = window.starts.length > 1;
+        const snapshot = {
+          identity: ready ? { provider: "Google", email: "old@example.com" } : null,
+          cli_state: ready ? "ready" : "missing",
+          state: window.running ? "running" : ready ? "ready" : "missing",
+          source: window.running ? "app" : "cli",
+          revision: window.running ? "active" : ready ? "stopped" : "initial",
+          service: window.running ? { url: "http://127.0.0.1:8531", key_suffix: "1234",
+            model: null, models: ["kiro-default"], sandbox: false } : null,
+        };
+        if (action === "status" && window.rejectPoll) throw "private error " + code;
+        if (action === "status" && window.holdPoll) {
+          window.holdPoll = false;
+          await new Promise(resolve => { window.releasePoll = resolve; });
+        }
+        return snapshot;
+      },
+    };
+  }, pairingCode);
+  await page.goto(origin);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const input = page.getByLabel("APP 配对码");
+  const start = button("配对并启动");
+  await page.getByRole("heading", { name: "未找到 Kiro CLI" }).waitFor();
+  await openAppSetup(page);
+  await page.getByText(/已开启 CLI 自动启动/).waitFor();
+  await button("保存 Kiro 扩展").click();
+  await page.getByText(/已保存到下载文件夹.*Kicooper-Bridge-demo.vsix/).waitFor();
+  await capture(page, "kicooper-pairing-desktop");
+  assert.equal(await input.getAttribute("type"), "password");
+  for (const wrong of ["KCP1:1234", pairingCode.replace("49999", "1023"), pairingCode.replace("49999", "65536"), pairingCode.toUpperCase()]) {
+    await input.fill(wrong);
+    assert.ok(await start.isDisabled());
+  }
+  await input.fill(pairingCode);
+  assert.ok(!(await page.content()).includes(pairingCode));
+  await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+  assert.equal(await input.inputValue(), "");
+  await input.fill(pairingCode);
+  await start.click();
+  await page.getByText(/APP 代理未能启动/).waitFor();
+  assert.equal(await input.inputValue(), "");
+  assert.doesNotMatch(await page.content(), /private error|KCP1:/);
+  await page.evaluate(() => { window.holdPoll = true; });
+  await page.clock.fastForward(3500);
+  await page.waitForFunction(() => !!window.releasePoll);
+  await input.fill(pairingCode);
+  await start.click();
+  await page.getByRole("switch", { name: "停止代理" }).waitFor();
+  await page.evaluate(() => window.releasePoll());
+  assert.deepEqual(await page.evaluate(() => window.starts), Array(2).fill({ valid: true, revision: "initial", port: 8531 }));
+  assert.doesNotMatch(await page.locator(".kp-body").innerText(), /old@example.com|CLI/);
+  await page.getByTitle("Kiro 账户").click();
+  await page.getByText("上次检测").waitFor();
+  assert.doesNotMatch(await page.locator(".kp-body").innerText(), /Profile|邮箱不同|邮箱相同|命令沙盒/);
+  await button("返回主页").click();
+  await page.evaluate(() => { window.rejectPoll = true; });
+  await page.clock.fastForward(3500);
+  await page.getByText(/无法刷新代理状态/).waitFor();
+  assert.doesNotMatch(await page.content(), /private error|KCP1:/);
+  await page.getByRole("switch", { name: "停止代理" }).click();
+  await page.getByRole("heading", { name: "本机代理未启动" }).waitFor();
+  assert.ok(!(await page.evaluate(() => window.actions.includes("start") || window.leaked)));
+  assert.doesNotMatch(await page.evaluate(() => JSON.stringify([localStorage, sessionStorage])), /KCP1:/);
+});
+
 test("the selected model can be reset in a narrow dark window", async t => {
   const page = await preview(t);
   await page.setViewportSize({ width: 320, height: 480 });

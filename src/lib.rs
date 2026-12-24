@@ -1,6 +1,7 @@
-//! Local, authenticated Kiro CLI proxy for Kicooper.
+//! Local, authenticated Kiro proxy for Kicooper.
 pub mod account_usage;
 mod acp;
+mod app_bridge;
 pub mod app_identity;
 pub mod cli_identity;
 pub mod cli_proxy;

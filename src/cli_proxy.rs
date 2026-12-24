@@ -1,10 +1,10 @@
-//! Loopback adapter for the Kiro CLI agent. Each prompt gets a fresh ACP
-//! session. Nothing from one caller's chat is reused for another caller.
+//! Authenticated loopback adapter. A running proxy is bound to one source.
 mod discovery;
 
 use crate::{
     Checked,
     acp::{self, Event, Session},
+    app_bridge::{self, Bridge},
     cli_identity::{CHANGED, Identity},
     output::Output,
     request::{Protocol, prompt, validate},
@@ -45,12 +45,19 @@ const ANTHROPIC_VERSION: &str = "2023-06-01";
 // CC Switch fetches custom icons over public HTTPS and limits them to 256 KiB.
 const CC_SWITCH_ICON_URL: &str = "https://raw.githubusercontent.com/CodeFancier/Kicooper/main/frontend/src/assets/kicooper-logo-transparent.png";
 
-/// Resolves to the CLI-selected model when a new session starts.
+/// Resolves to the upstream-selected model when a new session starts.
 pub const DEFAULT_MODEL: &str = "kiro-default";
 
+enum Upstream {
+    Cli {
+        binary: PathBuf,
+        identity: Box<Identity>,
+    },
+    App(Bridge),
+}
+
 struct Server {
-    binary: PathBuf,
-    identity: Identity,
+    upstream: Upstream,
     key: String,
     models: Vec<String>,
     default_model: Option<String>,
@@ -156,6 +163,29 @@ impl Drop for Proxy {
 }
 
 impl Proxy {
+    async fn bind(port: u16) -> Checked<TcpListener> {
+        TcpListener::bind((Ipv4Addr::LOCALHOST, port))
+            .await
+            .map_err(|_| "本机代理端口不可用，请在设置中改用其他端口")
+    }
+
+    pub fn uses_app(&self) -> bool {
+        matches!(self.server.upstream, Upstream::App(_))
+    }
+
+    /// Pair only on an explicit user action. Never start the CLI as a fallback.
+    pub async fn start_app(
+        config: PathBuf,
+        pairing: &str,
+        port: u16,
+        log: RuntimeLog,
+    ) -> Checked<Self> {
+        let listener = Self::bind(port).await?;
+        let (stop, _) = watch::channel(false);
+        let app = Bridge::connect(config, pairing, stop.clone(), log.clone()).await?;
+        Self::serve(listener, Upstream::App(app), None, stop, log)
+    }
+
     pub async fn start(binary: PathBuf, identity: Identity, port: u16) -> Checked<Self> {
         Self::start_with_log(binary, identity, port, RuntimeLog::default()).await
     }
@@ -166,32 +196,53 @@ impl Proxy {
         port: u16,
         log: RuntimeLog,
     ) -> Checked<Self> {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))
-            .await
-            .map_err(|_| "本机代理端口不可用，请在设置中改用其他端口")?;
-        let addr = listener.local_addr().map_err(|_| "无法读取本机端口")?;
+        let listener = Self::bind(port).await?;
         let session = Session::connect(&binary).await?;
         identity.verify(&binary).await?;
-        let (stop, mut cancel) = watch::channel(false);
+        let (stop, _) = watch::channel(false);
+        Self::serve(
+            listener,
+            Upstream::Cli {
+                binary,
+                identity: Box::new(identity),
+            },
+            Some(session),
+            stop,
+            log,
+        )
+    }
+
+    fn serve(
+        listener: TcpListener,
+        upstream: Upstream,
+        session: Option<Session>,
+        stop: watch::Sender<bool>,
+        log: RuntimeLog,
+    ) -> Checked<Self> {
+        let addr = listener.local_addr().map_err(|_| "无法读取本机端口")?;
+        let mut cancel = stop.subscribe();
+        if *cancel.borrow() {
+            return Err(app_bridge::CLOSED);
+        }
         let mut models = vec![DEFAULT_MODEL.to_owned()];
-        for model in session
-            .models()
-            .iter()
-            .chain(session.model().map(str::to_owned).iter())
-        {
-            if !models.contains(model) {
-                models.push(model.clone());
+        let default_model = session.as_ref().and_then(Session::model).map(str::to_owned);
+        if let Some(ref session) = session {
+            for model in session.models().iter().chain(default_model.iter()) {
+                if !models.contains(model) {
+                    models.push(model.clone());
+                }
             }
         }
+        let sandbox = session.as_ref().is_some_and(Session::sandboxed);
+        let workers = if session.is_some() { 2 } else { 1 };
         let server = Arc::new(Server {
-            binary,
-            identity,
+            upstream,
             key: format!("kp_{}", Uuid::new_v4().simple()),
             models,
-            default_model: session.model().map(str::to_owned),
-            sandbox: session.sandboxed(),
+            default_model,
+            sandbox,
             stop,
-            permits: Arc::new(Semaphore::new(2)),
+            permits: Arc::new(Semaphore::new(workers)),
             stats: Mutex::default(),
             log,
         });
@@ -335,8 +386,9 @@ async fn authenticate(State(s): State<Shared>, req: Request, next: Next) -> Resp
         return error_response(protocol, StatusCode::SERVICE_UNAVAILABLE, "proxy stopped");
     }
     tokio::select! {
-        _=stop.changed()=>error_response(protocol,StatusCode::SERVICE_UNAVAILABLE,"proxy stopped"),
-        response=next.run(req)=>response
+        biased;
+        response=next.run(req)=>response,
+        _=stop.changed()=>error_response(protocol,StatusCode::SERVICE_UNAVAILABLE,"proxy stopped")
     }
 }
 
@@ -364,6 +416,11 @@ async fn endpoint_usage(
 }
 
 async fn list(State(s): State<Shared>, headers: HeaderMap) -> Json<Value> {
+    let owner = if matches!(s.upstream, Upstream::App(_)) {
+        "kiro-app"
+    } else {
+        "kiro-cli"
+    };
     let discovery = headers.contains_key("anthropic-version");
     let data: Vec<_> = s
         .models
@@ -376,7 +433,7 @@ async fn list(State(s): State<Shared>, headers: HeaderMap) -> Json<Value> {
             };
             json!({
                 "id":wire_id,"type":"model","display_name":id,"object":"model","created":0,
-                "created_at":"1970-01-01T00:00:00Z","owned_by":"kiro-cli"
+                "created_at":"1970-01-01T00:00:00Z","owned_by":owner
             })
         })
         .collect();
@@ -416,10 +473,13 @@ impl Outcome {
     fn stream_failure(error: &str) -> Self {
         // Keep recent activity free of prompt text and CLI diagnostics.
         Self::Failed(match error {
-            acp::TIMEOUT => "timeout",
+            acp::TIMEOUT | app_bridge::TIMEOUT => "timeout",
             acp::LOGIN => "upstream_auth",
             acp::DENIED => "tool_denied",
-            acp::CLOSED => "interrupted",
+            app_bridge::TOOLS => "app_tool_output",
+            app_bridge::DECLINED => "declined",
+            app_bridge::CHANGED => "identity",
+            acp::CLOSED | app_bridge::CLOSED => "interrupted",
             _ => "protocol",
         })
     }
@@ -481,11 +541,11 @@ async fn generate(s: Shared, p: Protocol, req: Request) -> Response {
     let permit = match s.permits.clone().try_acquire_owned() {
         Ok(permit) => permit,
         Err(_) => {
-            s.log.warn("429 · CLI 并发已满，已拒绝请求");
+            s.log.warn("429 · 代理并发已满，已拒绝请求");
             return error_response(
                 p,
                 StatusCode::TOO_MANY_REQUESTS,
-                "both CLI workers are busy",
+                "all proxy workers are busy",
             );
         }
     };
@@ -507,11 +567,11 @@ async fn generate(s: Shared, p: Protocol, req: Request) -> Response {
     };
     let requested = body["model"].as_str().unwrap_or_default();
     let Some(model) = crate::models::resolve(&s.models, p, requested) else {
-        s.log.warn("400 · 请求的模型不在 CLI 模型列表中");
+        s.log.warn("400 · 请求的模型不在当前模型列表中");
         return error_response(
             p,
             StatusCode::BAD_REQUEST,
-            "unknown CLI model, choose an ID from GET /v1/models",
+            "unknown model, choose an ID from GET /v1/models",
         );
     };
     let stream = match validate(p, &body) {
@@ -539,7 +599,31 @@ async fn generate(s: Shared, p: Protocol, req: Request) -> Response {
             return error_response(p, StatusCode::BAD_REQUEST, e);
         }
     };
-    let mut session = match Session::connect(&s.binary).await {
+    let (binary, identity) = match &s.upstream {
+        Upstream::App(app) => {
+            if !app_bridge::plain_text(&text) {
+                turn.outcome = Outcome::Failed("unsupported_input");
+                return error_response(
+                    p,
+                    StatusCode::BAD_REQUEST,
+                    "Kiro APP accepts plain text up to 64 KiB without IDE context references",
+                );
+            }
+            let app = app.clone();
+            let events = async_stream::stream! {
+                match app.prompt(text).await {
+                    Ok(answer) => {
+                        yield Ok(Event::Text(answer));
+                        yield Ok(Event::Completed { credits: None });
+                    }
+                    Err(error) => yield Err(error),
+                }
+            };
+            return deliver(turn, stream, events).await;
+        }
+        Upstream::Cli { binary, identity } => (binary, identity),
+    };
+    let mut session = match Session::connect(binary).await {
         Ok(session) => session,
         Err(e) => {
             turn.outcome = Outcome::Failed("connection");
@@ -569,7 +653,7 @@ async fn generate(s: Shared, p: Protocol, req: Request) -> Response {
         return error_response(p, StatusCode::BAD_REQUEST, e);
     }
     // Check after session creation, immediately before any user input is sent.
-    if s.identity.verify(&s.binary).await.is_err() {
+    if identity.verify(binary).await.is_err() {
         turn.outcome = Outcome::Failed("identity");
         s.stop.send_replace(true);
         return error_response(p, StatusCode::SERVICE_UNAVAILABLE, CHANGED);
