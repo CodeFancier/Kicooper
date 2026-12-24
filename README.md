@@ -27,8 +27,12 @@ Local application  →  Kicooper proxy  →  Kiro CLI (ACP V3)
 - **Local access** — listens on loopback by default and uses a temporary API key.
 
 <p align="center">
-  <img src="docs/kiro-proxy.png" width="46%" alt="Kicooper proxy dashboard">
-  <img src="docs/kicooper-models.png" width="46%" alt="Model search and selection">
+  <img src="docs/kiro-proxy.png" width="46%" alt="Proxy dashboard with the local address, masked API key and quick connect options">
+  <img src="docs/kicooper-models.png" width="46%" alt="Model search and selection with the Kiro CLI default selected">
+</p>
+<p align="center">
+  <img src="docs/kicooper-usage.png" width="46%" alt="Kiro account credits, reset date and local request counts by model">
+  <img src="docs/kicooper-logs.png" width="46%" alt="Runtime logs showing request status and duration for Responses and Messages">
 </p>
 <p align="center"><sub>Screenshots use demo data. Available models depend on your Kiro CLI account.</sub></p>
 
