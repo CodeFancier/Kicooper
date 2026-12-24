@@ -61,18 +61,17 @@ jobs:
       - name: Test Rust library and CLI
         run: cargo test --locked
 
-      - name: Install frontend dependencies
-        working-directory: frontend
-        run: npm ci
+      - name: Build Windows desktop executable
+        if: runner.os == 'Windows'
+        run: .\build.ps1
+
+      - name: Build macOS desktop application
+        if: runner.os == 'macOS'
+        run: ./build.sh
 
       - name: Test frontend
         working-directory: frontend
         run: npm test
-
-      - name: Build Windows desktop executable
-        if: runner.os == 'Windows'
-        working-directory: frontend
-        run: npm run tauri -- build --no-bundle
 
       - name: Package Windows executable
         if: runner.os == 'Windows'
@@ -80,13 +79,6 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force artifacts | Out-Null
           Copy-Item frontend/src-tauri/target/release/kicooper-desktop.exe artifacts/Kicooper-windows-x64.exe
-
-      - name: Build macOS desktop application
-        if: runner.os == 'macOS'
-        working-directory: frontend
-        env:
-          APPLE_SIGNING_IDENTITY: '-'
-        run: npm run tauri -- build --bundles app
 
       - name: Package macOS application
         if: runner.os == 'macOS'

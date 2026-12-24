@@ -41,45 +41,52 @@ Install [Git](https://git-scm.com/downloads), [Node.js](https://nodejs.org/en/do
 - **Windows 11** — Use the [native Kiro CLI](https://kiro.dev/docs/getting-started/installation/) and Rust MSVC. Install the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/#windows) including C++ Build Tools with the **Desktop development with C++** workload, Windows SDK, and WebView2.
 - **macOS** — Install the Xcode command line tools with `xcode-select --install`.
 
-### First-time setup
+### First build
 
-Use PowerShell on Windows or Terminal on macOS.
+Clone the repository in PowerShell on Windows or Terminal on macOS.
 
 ```sh
 git clone https://github.com/CodeFancier/Kicooper.git
-cd Kicooper/frontend
-npm ci
+cd Kicooper
 ```
 
-### Run in development
+Run the command for your platform from the **Kicooper repository root**. The script installs dependencies, builds the desktop app and prints its location. The first build can take several minutes.
 
-Run this in `frontend` to build and launch the desktop app.
+| Platform | Build command |
+| --- | --- |
+| Windows 11 (PowerShell) | `.\build.ps1` |
+| macOS (Terminal) | `./build.sh` |
+
+The macOS script uses [ad-hoc signing](https://v2.tauri.app/distribute/sign/macos/#ad-hoc-signing) for local use without an Apple Developer account.
+
+### Update an existing build
+
+1. Choose **退出 Kicooper** from the tray or menu bar. Closing the window leaves the app running.
+2. In the existing `Kicooper` folder on `main`, run `git pull --ff-only`.
+3. Run the same build command as before (`.\build.ps1` or `./build.sh`), then reopen the app.
+
+The script reinstalls frontend dependencies when the package manifest or lockfile changes. If only Rust code changed, it reuses the existing frontend. If the build inputs and outputs are unchanged, it prints the app location without rebuilding.
+
+### Everyday use
+
+Double-click the app, then click the Kicooper icon in the tray or menu bar.
+
+- **Windows** — `frontend\src-tauri\target\release\kicooper-desktop.exe`
+- **macOS** — `frontend/src-tauri/target/release/bundle/macos/Kicooper.app`
+
+Create a shortcut or alias to the app for quick access. You can launch it without a terminal or another build.
+
+### Run in development (optional)
+
+For live development, run these commands from the repository root. Skip `npm ci` if the build script already installed the current dependencies.
 
 ```sh
+cd frontend
+npm ci
 npx tauri dev
 ```
 
-Keep the terminal open and click the Kicooper icon in the system tray or menu bar.
-
-### Build a standalone app
-
-Build and launch from `frontend`. Next time, double-click the app or run just the second command.
-
-**Windows 11 (PowerShell)**
-
-```powershell
-npx tauri build --no-bundle
-.\src-tauri\target\release\kicooper-desktop.exe
-```
-
-**macOS (Terminal)**
-
-```sh
-APPLE_SIGNING_IDENTITY=- npx tauri build --bundles app
-open src-tauri/target/release/bundle/macos/Kicooper.app
-```
-
-The macOS build uses [ad-hoc signing](https://v2.tauri.app/distribute/sign/macos/#ad-hoc-signing) for local use without an Apple Developer account.
+Keep the terminal open while developing.
 
 ## Usage
 
@@ -180,9 +187,9 @@ The desktop app keeps the latest 200 events in memory across proxy restarts and 
 
 - **Kiro CLI not found** — Check `Get-Command kiro-cli.exe` on Windows or `command -v kiro-cli` on macOS. Restart Kicooper after updating PATH.
 - **Windows build cannot find `link.exe`** — Check C++ Build Tools, Windows SDK, and Rust MSVC, then reopen PowerShell.
-- **PowerShell blocks scripts** — Use `npm.cmd` and `npx.cmd` in place of `npm` and `npx`.
+- **PowerShell blocks scripts** — Run `node .\frontend\scripts\desktop.mjs` from the repository root. For development, use `npm.cmd` and `npx.cmd` in place of `npm` and `npx`.
 - **Web preview only** — `npm run dev` starts the frontend preview. Use `npx tauri dev` from `frontend` to launch the desktop app.
-- **Slow rebuilds** — Keep `frontend/dist`, `frontend/src-tauri/target`, and the empty `frontend/src-tauri/capabilities` directory between builds so Cargo and Tauri can reuse unchanged files.
+- **Slow rebuilds** — Keep `frontend/node_modules`, `frontend/dist`, `frontend/src-tauri/target` and `frontend/src-tauri/capabilities` between builds so the scripts, Cargo and Tauri can reuse unchanged files.
 - **Account or port issues** — Check `kiro-cli --version` and `kiro-cli whoami` for login issues. If the port is busy, choose another in Preferences.
 
 ## License
