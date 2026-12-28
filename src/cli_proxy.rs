@@ -21,6 +21,7 @@ use axum::{
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
+    serve::{Listener, ListenerExt},
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use futures_util::StreamExt;
@@ -35,7 +36,7 @@ use std::{
 };
 use subtle::ConstantTimeEq;
 use tokio::{
-    net::TcpListener,
+    net::{TcpListener, TcpStream},
     sync::{OwnedSemaphorePermit, Semaphore, watch},
 };
 use uuid::Uuid;
@@ -170,10 +171,14 @@ impl Drop for Proxy {
 }
 
 impl Proxy {
-    async fn bind(port: u16) -> Checked<TcpListener> {
-        TcpListener::bind((Ipv4Addr::LOCALHOST, port))
+    async fn bind(port: u16) -> Checked<impl Listener<Io = TcpStream, Addr = SocketAddr>> {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))
             .await
-            .map_err(|_| "本机代理端口不可用，请在设置中改用其他端口")
+            .map_err(|_| "本机代理端口不可用，请在设置中改用其他端口")?;
+        Ok(listener.tap_io(|socket| {
+            // Don't hold small SSE deltas for a previous packet's ACK.
+            let _ = socket.set_nodelay(true);
+        }))
     }
 
     pub fn uses_app(&self) -> bool {
@@ -242,7 +247,7 @@ impl Proxy {
     }
 
     fn serve(
-        listener: TcpListener,
+        listener: impl Listener<Addr = SocketAddr>,
         upstream: Upstream,
         session: Option<Session>,
         stop: watch::Sender<bool>,
@@ -730,7 +735,7 @@ async fn deliver(
             let start = output.start();
             yield wire(output.number(start));
             while let Some(event) = events.next().await {
-                let batch = event.and_then(|event| output.accept(event));
+                let batch = event.and_then(|event| output.accept_stream(&event));
                 match batch {
                     Ok(batch) => for value in batch {
                         yield wire(output.number(value));
@@ -743,8 +748,8 @@ async fn deliver(
                     }
                 }
             }
-            match output.finish() {
-                Ok((batch, _)) => {
+            match output.finish_stream() {
+                Ok(batch) => {
                     *outcome = Outcome::Completed;
                     for value in batch { yield wire(output.number(value)); }
                 }
@@ -766,20 +771,39 @@ async fn deliver(
     }
     let (output, outcome) = (&mut turn.output, &mut turn.outcome);
     while let Some(event) = events.next().await {
-        let batch = event.and_then(|e| output.accept(e));
-        if let Err(e) = batch {
+        if let Err(e) = event.and_then(|e| output.accept(&e)) {
             *outcome = Outcome::stream_failure(e);
             return error_response(output.protocol, StatusCode::BAD_GATEWAY, e);
         }
     }
-    match output.finish() {
-        Ok((_, body)) => {
+    match output.finish_json() {
+        Ok(body) => {
             *outcome = Outcome::Completed;
             Json(body).into_response()
         }
         Err(e) => {
             *outcome = Outcome::stream_failure(e);
             error_response(output.protocol, StatusCode::BAD_GATEWAY, e)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Proxy;
+    use axum::serve::Listener;
+    use tokio::net::TcpStream;
+
+    #[tokio::test]
+    async fn proxy_disables_nagle_on_each_accepted_connection() {
+        let mut listener = Proxy::bind(0).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        assert!(addr.ip().is_loopback());
+        for _ in 0..2 {
+            let client = TcpStream::connect(addr).await.unwrap();
+            let (socket, peer) = Listener::accept(&mut listener).await;
+            assert_eq!(peer, client.local_addr().unwrap());
+            assert!(socket.nodelay().unwrap());
         }
     }
 }
