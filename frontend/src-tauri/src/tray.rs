@@ -37,12 +37,12 @@ impl Popup {
 fn logo_contains(x: f32, y: f32) -> bool {
     let y = (y - 22.).abs();
     let bend = |start: f32| {
-        let t = ((x - start) / 17.).clamp(0., 1.);
+        let t = ((x - start) / 15.).clamp(0., 1.);
         t * t * (3. - 2. * t)
     };
-    let inner = 8. - 10. * bend(2.);
-    let outer = 15. - 10. * bend(4.);
-    let pipe = (2.0..=42.0).contains(&x) && (inner..=outer).contains(&y);
+    let inner = 6. - 8. * bend(4.);
+    let outer = 14. - 8. * bend(6.);
+    let pipe = (4.0..=40.0).contains(&x) && (inner..=outer).contains(&y);
 
     // A raised collar with a transparent curved inset replaces the metal shading.
     let dx = (x - 23.5 - y * y / 48.).abs();
@@ -311,16 +311,19 @@ mod tests {
     fn template_joins_two_inlets_under_a_hollow_collar() {
         let icon = template();
         let alpha = |x: usize, y: usize| icon.rgba()[(44 * y + x) * 4 + 3];
-        for i in 0..44 {
-            assert_eq!(
-                [alpha(i, 0), alpha(i, 43), alpha(0, i), alpha(43, i)],
-                [0; 4]
-            );
+        for y in 0..44 {
+            let inlet = (8..16).contains(&y) || (28..36).contains(&y);
+            let outlet = (16..28).contains(&y);
+            assert_eq!(alpha(4, y), if inlet { 255 } else { 0 });
+            assert_eq!(alpha(39, y), if outlet { 255 } else { 0 });
+            for x in 0..44 {
+                if !(4..40).contains(&x) || !(8..36).contains(&y) {
+                    assert_eq!(alpha(x, y), 0);
+                }
+            }
         }
-        assert_eq!([alpha(4, 10), alpha(4, 22), alpha(4, 33)], [255, 0, 255]);
         assert_eq!(alpha(17, 22), 255);
         assert_eq!([alpha(24, 15), alpha(24, 22), alpha(24, 28)], [255, 0, 255]);
-        assert_eq!([alpha(36, 15), alpha(36, 22), alpha(36, 28)], [0, 255, 0]);
     }
 
     #[test]
