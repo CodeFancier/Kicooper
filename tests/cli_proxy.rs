@@ -210,17 +210,18 @@ async fn authenticates_and_serves_json_and_sse_through_fresh_cli_sessions() {
     assert_eq!(list["last_id"], "external-1");
     assert!(fixture.calls("prompts").is_empty());
     for path in ["messages", "responses"] {
-        let body: Value = fixture
+        let response = fixture
             .post(path)
             .json(&turn(path, false))
             .send()
             .await
             .unwrap()
             .error_for_status()
-            .unwrap()
-            .json()
-            .await
             .unwrap();
+        let length = response.content_length().unwrap();
+        let bytes = response.bytes().await.unwrap();
+        assert_eq!(length, bytes.len() as u64);
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
         if path == "messages" {
             assert_eq!(body["stop_reason"], "end_turn");
             assert_eq!(body["content"][0]["text"], "Hello 世界");
@@ -254,6 +255,7 @@ async fn authenticates_and_serves_json_and_sse_through_fresh_cli_sessions() {
             assert_eq!(events[1]["type"], "content_block_start");
             assert_eq!(events[4]["type"], "content_block_stop");
             assert_eq!(events[5]["delta"]["stop_reason"], "end_turn");
+            assert_eq!(events[5]["usage"], body["usage"]);
             assert_eq!(last["type"], "message_stop");
             events
                 .iter()
@@ -264,6 +266,11 @@ async fn authenticates_and_serves_json_and_sse_through_fresh_cli_sessions() {
             assert_eq!(last["type"], "response.completed");
             assert_eq!(events[0]["response"]["id"], last["response"]["id"]);
             assert_eq!(events[1]["item"]["id"], last["response"]["output"][0]["id"]);
+            let item = &last["response"]["output"][0];
+            assert_eq!(item["content"], body["output"][0]["content"]);
+            assert_eq!(events[5]["text"], item["content"][0]["text"]);
+            assert_eq!(events[6]["part"], item["content"][0]);
+            assert_eq!(events[7]["item"], *item);
             for (i, event) in events.iter().enumerate() {
                 assert_eq!(event["sequence_number"], i);
             }

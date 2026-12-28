@@ -1,12 +1,20 @@
 # Kiro LB backend review
 
 - Source [minpeter/kiro-lb](https://github.com/minpeter/kiro-lb) on `main`
-- Reviewed through `1903da0c180b1a81a73b57af71fa998e98313eaa`
+- Reviewed through `598ce70ecd3568a90e842b5ca6964d58bbeb3f6c`
 - Kicooper branch `sync/kiro-lb-rust`
 
 The scheduled Codex task compares new upstream commits with the revision above. It evaluates behavior that fits Kicooper's local Kiro CLI and ACP sessions. Kiro LB uses AGPL-3.0 and Kicooper uses Apache-2.0. Implement changes independently and keep upstream code, scripts and workflows out of this branch.
 
 For each applicable update, add a regression test and run `cargo fmt --all -- --check`, `cargo clippy --locked --all-targets -- -D warnings` and `cargo test --locked`. Advance the revision with the tested change. Leave the revision in place if work is blocked or incomplete. Review and merge into `main` separately.
+
+## 2026-12-28 · Local streaming and JSON responses
+
+The [five commits through v0.2.21](https://github.com/minpeter/kiro-lb/compare/1903da0c180b1a81a73b57af71fa998e98313eaa...598ce70ecd3568a90e842b5ca6964d58bbeb3f6c) include [#150](https://github.com/minpeter/kiro-lb/pull/150). Kicooper now requests `TCP_NODELAY` on each accepted loopback connection so small SSE writes can proceed while earlier packets await acknowledgement. A socket that rejects the option keeps its default behavior.
+
+For Messages and Responses, JSON requests now accumulate text and build only the final reply. Previously they also built and discarded SSE events for each chunk and at completion. Both paths share the size limit, completion checks and credit accounting. Tests check the socket option across connections, JSON byte lengths, SSE completion data and rejection of incomplete or late output.
+
+Kicooper keeps request logs in memory and reports ACP credits. It has no dashboard database writes, local BPE vocabulary or embedded dashboard assets to optimize. The release, frontend and Clippy changes required no further adaptation.
 
 ## 2026-12-23 · ACP completion checks
 

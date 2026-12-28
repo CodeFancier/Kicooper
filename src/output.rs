@@ -23,6 +23,11 @@ fn id(prefix: &str) -> String {
     format!("{prefix}_{}", Uuid::new_v4().simple())
 }
 
+// ACP reports credits. Messages requires numeric token counts even when unknown.
+fn message_usage() -> Value {
+    json!({"input_tokens":0,"output_tokens":0})
+}
+
 impl Output {
     pub fn new(protocol: Protocol, model: String) -> Self {
         Self {
@@ -47,16 +52,16 @@ impl Output {
     fn messages(&self) -> bool {
         self.protocol == Protocol::Messages
     }
-    fn envelope(&self, status: &str, output: Value) -> Value {
+    fn envelope(&self, status: &str) -> Value {
         json!({"id":self.id,"object":"response","created_at":self.created,"model":self.model,"status":status,
-            "output":output,"error":null,"incomplete_details":null})
+            "output":[],"error":null,"incomplete_details":null})
     }
     pub fn start(&self) -> Value {
         if self.messages() {
             json!({"type":"message_start","message":{"id":self.id,"type":"message","role":"assistant","model":self.model,"content":[],
-                "stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":0,"output_tokens":0}}})
+                "stop_reason":null,"stop_sequence":null,"usage":message_usage()}})
         } else {
-            json!({"type":"response.created","response":self.envelope("in_progress",json!([]))})
+            json!({"type":"response.created","response":self.envelope("in_progress")})
         }
     }
     pub fn number(&mut self, mut v: Value) -> Value {
@@ -67,23 +72,33 @@ impl Output {
         v
     }
 
-    pub fn accept(&mut self, event: Event) -> Checked<Vec<Value>> {
+    pub fn accept(&mut self, event: &Event) -> Checked<()> {
         if self.completed {
             return Err("unexpected event after CLI completion");
         }
-        let delta = match event {
+        match event {
             Event::Completed { credits } => {
                 self.completed = true;
-                self.credits = credits;
-                return Ok(Vec::new());
+                self.credits = *credits;
             }
-            Event::Text(text) => text,
-        };
-        if self.text.len().saturating_add(delta.len()) > 4 * 1024 * 1024 {
-            return Err("response size limit exceeded");
+            Event::Text(delta) => {
+                if self.text.len().saturating_add(delta.len()) > 4 * 1024 * 1024 {
+                    return Err("response size limit exceeded");
+                }
+                self.text.push_str(delta);
+            }
         }
+        Ok(())
+    }
+
+    pub fn accept_stream(&mut self, event: &Event) -> Checked<Vec<Value>> {
+        let first = self.text.is_empty();
+        self.accept(event)?;
+        let Event::Text(delta) = event else {
+            return Ok(Vec::new());
+        };
         let mut events = Vec::new();
-        if self.text.is_empty() {
+        if first {
             if self.messages() {
                 events.push(json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}));
             } else {
@@ -93,7 +108,6 @@ impl Output {
                     "output_index":0,"content_index":0,"part":{"type":"output_text","text":"","annotations":[]}}));
             }
         }
-        self.text.push_str(&delta);
         events.push(if self.messages() {
             json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":delta}})
         } else {
@@ -102,34 +116,51 @@ impl Output {
         Ok(events)
     }
 
-    pub fn finish(&self) -> Checked<(Vec<Value>, Value)> {
-        if !self.completed {
-            return Err(acp::CLOSED);
-        }
-        // ACP reports credits, not exact token counts. Messages requires
-        // numeric usage fields; Responses permits a null usage field.
+    fn completed_response(&self) -> Value {
+        let mut body = self.envelope("completed");
+        body["output"] = json!([{
+            "type":"message","id":self.message_id,"role":"assistant","status":"completed",
+            "content":[{"type":"output_text","text":self.text,"annotations":[]}]
+        }]);
+        body["usage"] = Value::Null;
+        body
+    }
+
+    fn ensure_completed(&self) -> Checked<()> {
+        self.completed.then_some(()).ok_or(acp::CLOSED)
+    }
+
+    pub fn finish_json(&self) -> Checked<Value> {
+        self.ensure_completed()?;
         if self.messages() {
-            let usage = json!({"input_tokens":0,"output_tokens":0});
-            let body = json!({"id":self.id,"type":"message","role":"assistant","model":self.model,
-                "content":[{"type":"text","text":self.text}],"stop_reason":"end_turn","stop_sequence":null,"usage":usage});
-            let events = vec![
-                json!({"type":"content_block_stop","index":0}),
-                json!({"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":usage}),
-                json!({"type":"message_stop"}),
-            ];
-            Ok((events, body))
+            Ok(json!({
+                "id":self.id,"type":"message","role":"assistant","model":self.model,
+                "content":[{"type":"text","text":self.text}],"stop_reason":"end_turn","stop_sequence":null,
+                "usage":message_usage()
+            }))
         } else {
-            let part = json!({"type":"output_text","text":self.text,"annotations":[]});
-            let item = json!({"type":"message","id":self.message_id,"role":"assistant","status":"completed","content":[part]});
-            let mut body = self.envelope("completed", json!([item]));
-            body["usage"] = Value::Null;
-            let events = vec![
+            Ok(self.completed_response())
+        }
+    }
+
+    pub fn finish_stream(&self) -> Checked<Vec<Value>> {
+        self.ensure_completed()?;
+        if self.messages() {
+            Ok(vec![
+                json!({"type":"content_block_stop","index":0}),
+                json!({"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":message_usage()}),
+                json!({"type":"message_stop"}),
+            ])
+        } else {
+            let mut completed = json!({"type":"response.completed"});
+            completed["response"] = self.completed_response();
+            let item = &completed["response"]["output"][0];
+            Ok(vec![
                 json!({"type":"response.output_text.done","item_id":self.message_id,"output_index":0,"content_index":0,"text":self.text}),
-                json!({"type":"response.content_part.done","item_id":self.message_id,"output_index":0,"content_index":0,"part":part}),
+                json!({"type":"response.content_part.done","item_id":self.message_id,"output_index":0,"content_index":0,"part":item["content"][0]}),
                 json!({"type":"response.output_item.done","output_index":0,"item":item}),
-                json!({"type":"response.completed","response":body}),
-            ];
-            Ok((events, body))
+                completed,
+            ])
         }
     }
 
@@ -137,9 +168,34 @@ impl Output {
         if self.messages() {
             json!({"type":"error","error":{"type":"api_error","message":reason}})
         } else {
-            let mut body = self.envelope("failed", json!([]));
+            let mut body = self.envelope("failed");
             body["error"] = json!({"code":"server_error","message":reason});
             json!({"type":"response.failed","response":body})
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn json_and_streaming_require_completion_and_reject_late_text() {
+        for protocol in [Protocol::Messages, Protocol::Responses] {
+            let mut output = Output::new(protocol, "fast".into());
+            let text = Event::Text("hello".into());
+            output.accept(&text).unwrap();
+            assert_eq!(output.finish_json().unwrap_err(), acp::CLOSED);
+            assert_eq!(output.finish_stream().unwrap_err(), acp::CLOSED);
+            output
+                .accept(&Event::Completed {
+                    credits: Some(0.25),
+                })
+                .unwrap();
+            assert!(output.accept(&text).is_err());
+            assert!(output.accept_stream(&text).is_err());
+            assert_eq!(output.text, "hello");
+            assert_eq!(output.credits, Some(0.25));
         }
     }
 }
