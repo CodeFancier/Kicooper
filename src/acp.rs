@@ -34,6 +34,7 @@ pub(crate) const NO_CALLBACK: &str =
     "Kiro CLI 未请求浏览器登录授权，请升级至支持 --auth-method client 的版本";
 const GET_TOKEN: &str = "_kiro/auth/getAccessToken";
 pub(crate) const TIMEOUT: &str = "Kiro CLI timeout";
+pub(crate) const RATE_LIMITED: &str = "Kiro rate limit reached, try again later";
 const TOO_LARGE: &str = "Kiro CLI response exceeded the size limit";
 
 pub(crate) enum Event {
@@ -79,6 +80,9 @@ impl Drop for Session {
 
 fn rpc_error(error: &Value, browser: bool) -> &'static str {
     // Never return raw error messages, stderr, session paths or credential data.
+    if error["code"].as_i64() == Some(429) {
+        return RATE_LIMITED;
+    }
     let message = error["message"]
         .as_str()
         .unwrap_or_default()
@@ -436,14 +440,21 @@ impl Session {
             return Err(INVALID);
         }
         let auth = self.browser.as_ref().ok_or(LOGIN)?;
-        let Ok(result) = auth.account.callback().await else {
-            let _ = self
-                .send(json!({
-                    "jsonrpc":"2.0","id":id,
-                    "error":{"code":-32000,"message":"Browser sign-in required"}
-                }))
-                .await;
-            return Err(BROWSER_LOGIN);
+        let result = match auth.account.callback().await {
+            Ok(result) => result,
+            Err(error) => {
+                let (code, message, reason) = if error == crate::browser::THROTTLED {
+                    (-32603, "Token temporarily unavailable", RATE_LIMITED)
+                } else {
+                    (-32000, "Browser sign-in required", BROWSER_LOGIN)
+                };
+                let _ = self
+                    .send(json!({
+                        "jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}
+                    }))
+                    .await;
+                return Err(reason);
+            }
         };
         self.send(json!({"jsonrpc":"2.0","id":id,"result":result}))
             .await?;
@@ -584,6 +595,23 @@ impl Session {
                 yield event;
             }
         }
+    }
+}
+
+#[test]
+fn rpc_rate_limits_require_a_numeric_code() {
+    for browser in [false, true] {
+        let error = json!({"code":429,"message":"private login diagnostic"});
+        assert_eq!(rpc_error(&error, browser), RATE_LIMITED);
+        for code in [json!("429"), json!(-32603), Value::Null] {
+            let error = json!({"code":code,"message":"429 Too Many Requests"});
+            assert_eq!(rpc_error(&error, browser), "Kiro CLI request failed");
+        }
+        let auth = json!({"code":-32000,"message":"429 Too Many Requests"});
+        assert_eq!(
+            rpc_error(&auth, browser),
+            if browser { BROWSER_LOGIN } else { LOGIN }
+        );
     }
 }
 

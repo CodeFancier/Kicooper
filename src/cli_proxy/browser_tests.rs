@@ -27,6 +27,11 @@ if [ "$mode" = auth ]; then authenticate '"initial"'; fi
 printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}'
 IFS= read -r request
 if [ "$mode" = late ]; then authenticate 42; fi
+if [ "$mode" = throttled ]; then
+    authenticate 42
+    printf '%s\n' '{"jsonrpc":"2.0","id":2,"error":{"code":429,"message":"private diagnostic"}}'
+    exit 0
+fi
 if [ "$mode" = error ]; then
     printf '%s\n' '{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"sensitive diagnosis"}}'
     exit 0
@@ -87,6 +92,16 @@ async fn authenticates_each_browser_process_and_rejects_cli_fallback() {
     assert!(response.text().await.unwrap().contains(acp::NO_CALLBACK));
     assert!(!binary.with_extension("prompted").exists());
 
+    fs::write(&mode, "throttled").unwrap();
+    let response = post().await.unwrap();
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        response.json::<Value>().await.unwrap()["error"]["message"],
+        acp::RATE_LIMITED
+    );
+    assert!(!binary.with_extension("prompted").exists());
+    assert_eq!(proxy.snapshot()["recent"][0]["reason"], "rate_limit");
+
     fs::write(&mode, "late").unwrap();
     let response = post().await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
@@ -101,7 +116,7 @@ async fn authenticates_each_browser_process_and_rejects_cli_fallback() {
         assert!(!public.contains(secret));
     }
     let calls = fs::read_to_string(binary.with_extension("calls")).unwrap();
-    assert_eq!(calls.lines().count(), 4);
+    assert_eq!(calls.lines().count(), 5);
     assert!(calls.lines().all(|args| args.starts_with("acp ")));
     proxy.stop().await;
 }

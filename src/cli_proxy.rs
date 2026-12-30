@@ -508,6 +508,7 @@ impl Outcome {
         // Keep recent activity free of prompt text and CLI diagnostics.
         Self::Failed(match error {
             acp::TIMEOUT | app_bridge::TIMEOUT => "timeout",
+            acp::RATE_LIMITED => "rate_limit",
             acp::LOGIN | acp::BROWSER_LOGIN | acp::NO_CALLBACK => "upstream_auth",
             acp::DENIED => "tool_denied",
             app_bridge::TOOLS => "app_tool_output",
@@ -527,6 +528,32 @@ struct RequestLog {
     start: Instant,
     outcome: Outcome,
     _permit: OwnedSemaphorePermit,
+}
+
+enum Stage {
+    Connect,
+    SelectModel,
+    Generate,
+}
+
+impl RequestLog {
+    // Once SSE has started, the error must instead be sent as a terminal event.
+    fn upstream_error(&mut self, stage: Stage, error: &'static str) -> Response {
+        let (status, outcome) = match (stage, error) {
+            (_, acp::RATE_LIMITED) => (
+                StatusCode::TOO_MANY_REQUESTS,
+                Outcome::stream_failure(error),
+            ),
+            (Stage::Connect, acp::BROWSER_LOGIN | acp::NO_CALLBACK) => {
+                (StatusCode::BAD_GATEWAY, Outcome::Failed("upstream_auth"))
+            }
+            (Stage::Connect, _) => (StatusCode::BAD_GATEWAY, Outcome::Failed("connection")),
+            (Stage::SelectModel, _) => (StatusCode::BAD_REQUEST, Outcome::Failed("model")),
+            (Stage::Generate, _) => (StatusCode::BAD_GATEWAY, Outcome::stream_failure(error)),
+        };
+        self.outcome = outcome;
+        error_response(self.output.protocol, status, error)
+    }
 }
 
 impl Drop for RequestLog {
@@ -660,13 +687,7 @@ async fn generate(s: Shared, p: Protocol, req: Request) -> Response {
     };
     let mut session = match Session::connect(binary, browser).await {
         Ok(session) => session,
-        Err(e) => {
-            turn.outcome = match e {
-                acp::BROWSER_LOGIN | acp::NO_CALLBACK => Outcome::Failed("upstream_auth"),
-                _ => Outcome::Failed("connection"),
-            };
-            return error_response(p, StatusCode::BAD_GATEWAY, e);
-        }
+        Err(e) => return turn.upstream_error(Stage::Connect, e),
     };
     if model == DEFAULT_MODEL
         && let Some(selected) = session.model()
@@ -687,8 +708,7 @@ async fn generate(s: Shared, p: Protocol, req: Request) -> Response {
         && session.model() != Some(model)
         && let Err(e) = session.select_model(model).await
     {
-        turn.outcome = Outcome::Failed("model");
-        return error_response(p, StatusCode::BAD_REQUEST, e);
+        return turn.upstream_error(Stage::SelectModel, e);
     }
     // Check after session creation, immediately before any user input is sent.
     if let Upstream::Cli { identity, .. } = &s.upstream
@@ -769,22 +789,17 @@ async fn deliver(
         )
             .into_response();
     }
-    let (output, outcome) = (&mut turn.output, &mut turn.outcome);
     while let Some(event) = events.next().await {
-        if let Err(e) = event.and_then(|e| output.accept(&e)) {
-            *outcome = Outcome::stream_failure(e);
-            return error_response(output.protocol, StatusCode::BAD_GATEWAY, e);
+        if let Err(e) = event.and_then(|e| turn.output.accept(&e)) {
+            return turn.upstream_error(Stage::Generate, e);
         }
     }
-    match output.finish_json() {
+    match turn.output.finish_json() {
         Ok(body) => {
-            *outcome = Outcome::Completed;
+            turn.outcome = Outcome::Completed;
             Json(body).into_response()
         }
-        Err(e) => {
-            *outcome = Outcome::stream_failure(e);
-            error_response(output.protocol, StatusCode::BAD_GATEWAY, e)
-        }
+        Err(e) => turn.upstream_error(Stage::Generate, e),
     }
 }
 

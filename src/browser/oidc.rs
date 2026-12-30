@@ -1,8 +1,8 @@
 //! AWS IAM Identity Center public client. Only the AWS verification link may
 //! leave the native process. The supplied start URL is data sent to AWS.
-use super::{Checked, INVALID, NETWORK, RELOGIN, read_json};
-use chrono::{SecondsFormat, Utc};
-use reqwest::{Client, Url};
+use super::{Checked, INVALID, NETWORK, RELOGIN, THROTTLED, read_json};
+use chrono::{DateTime, NaiveDateTime, SecondsFormat, Utc};
+use reqwest::{Client, Response, Url, header};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
@@ -66,19 +66,27 @@ fn valid_secret(s: &str) -> bool {
     !s.is_empty() && s.len() <= 16384 && s.bytes().all(|b| b.is_ascii_graphic())
 }
 
-async fn post(client: &Client, region: &str, path: &str, body: Value) -> Checked<Value> {
+async fn send(client: &Client, region: &str, path: &str, body: Value) -> Checked<Response> {
     if !valid_region(region) {
         return Err(REGION);
     }
-    let response = client
+    client
         .post(format!("https://oidc.{region}.amazonaws.com/{path}"))
         .json(&body)
         .send()
         .await
-        .map_err(|_| NETWORK)?;
+        .map_err(|_| NETWORK)
+}
+
+async fn post(client: &Client, region: &str, path: &str, body: Value) -> Checked<Value> {
+    let response = send(client, region, path, body).await?;
+    reply(response, path, false).await
+}
+
+async fn reply(response: Response, path: &str, device_grant: bool) -> Checked<Value> {
     let status = response.status();
     if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-        return Err("AWS 登录请求过于频繁，请稍后重试");
+        return Err(THROTTLED);
     }
     if status.is_server_error() {
         return Err(NETWORK);
@@ -88,16 +96,41 @@ async fn post(client: &Client, region: &str, path: &str, body: Value) -> Checked
         return Ok(reply);
     }
     match reply["error"].as_str() {
-        Some("authorization_pending" | "slow_down") if body["grantType"] == DEVICE_GRANT => {
+        Some("authorization_pending" | "slow_down") if device_grant => {
             Ok(json!({"error":reply["error"]}))
         }
         Some("expired_token") => Err(EXPIRED),
         Some("access_denied") => Err("AWS 未授权 Kicooper，请检查组织权限或重新登录"),
         _ if path == "client/register" => Err("AWS 未允许注册 Kicooper，请检查区域和组织授权策略"),
         _ if path == "device_authorization" => Err("无法发起设备授权，请核对启动网址和区域"),
-        _ if body["grantType"] == DEVICE_GRANT => Err("未能完成 AWS 设备授权，请重新登录"),
+        _ if device_grant => Err("未能完成 AWS 设备授权，请重新登录"),
         _ => Err(RELOGIN),
     }
+}
+
+fn retry_after(headers: &header::HeaderMap, now: DateTime<Utc>) -> Duration {
+    fn number(s: &str) -> Option<u64> {
+        if !s.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        s.parse().ok()
+    }
+    let amazon = headers
+        .get("x-amz-retry-after")
+        .and_then(|h| h.to_str().ok())
+        .and_then(number)
+        .map(Duration::from_millis);
+    let standard = headers
+        .get(header::RETRY_AFTER)
+        .and_then(|h| h.to_str().ok())
+        .and_then(|s| {
+            if let Some(seconds) = number(s) {
+                return Some(Duration::from_secs(seconds));
+            }
+            let date = NaiveDateTime::parse_from_str(s, "%a, %d %b %Y %T GMT").ok()?;
+            (date.and_utc() - now).to_std().ok()
+        });
+    standard.max(amazon).unwrap_or_default()
 }
 
 #[derive(Serialize, Deserialize)]
@@ -265,8 +298,16 @@ impl Device {
         let mut body = self.registration.credentials();
         body["grantType"] = json!(DEVICE_GRANT);
         body["deviceCode"] = json!(self.device_code);
-        let data = post(client, &self.registration.region, "token", body).await?;
-        self.accept(data)
+        let response = send(client, &self.registration.region, "token", body).await?;
+        self.poll_response(response).await
+    }
+
+    async fn poll_response(&mut self, response: Response) -> Checked<Option<Value>> {
+        if response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
+            // Only device polling can resume without replaying a one-shot request.
+            return self.defer(true, retry_after(response.headers(), Utc::now()));
+        }
+        self.accept(reply(response, "token", true).await?)
     }
 
     fn accept(&mut self, data: Value) -> Checked<Option<Value>> {
@@ -274,12 +315,23 @@ impl Device {
             return Err(EXPIRED);
         }
         match data["error"].as_str() {
-            Some("authorization_pending") => {}
-            Some("slow_down") => self.interval += Duration::from_secs(5),
-            Some(_) => return Err(RELOGIN),
-            None => return Ok(Some(data)),
+            Some("authorization_pending") => self.defer(false, Duration::ZERO),
+            Some("slow_down") => self.defer(true, Duration::ZERO),
+            Some(_) => Err(RELOGIN),
+            None => Ok(Some(data)),
         }
-        self.next = Instant::now() + self.interval;
+    }
+
+    fn defer(&mut self, slow_down: bool, retry_after: Duration) -> Checked<Option<Value>> {
+        let now = Instant::now();
+        if now >= self.deadline {
+            return Err(EXPIRED);
+        }
+        if slow_down {
+            self.interval += Duration::from_secs(5);
+        }
+        let wait = self.interval.max(retry_after).min(self.deadline - now);
+        self.next = now + wait;
         Ok(None)
     }
 
@@ -404,6 +456,90 @@ mod tests {
         assert!(device.poll(&Client::new()).await.unwrap().is_none());
         device.deadline = Instant::now();
         assert_eq!(device.accept(json!({"accessToken":"secret"})), Err(EXPIRED));
+    }
+
+    #[test]
+    fn retry_hints_accept_http_dates_seconds_and_aws_milliseconds() {
+        let now = "2026-12-30T10:00:00Z".parse().unwrap();
+        let mut headers = header::HeaderMap::new();
+        for invalid in [
+            "-1",
+            "+1",
+            "NaN",
+            "1.5",
+            "18446744073709551616",
+            "Wed, 30 Dec 2026 09:59:59 GMT",
+            "Wed, 31 Feb 2027 10:00:00 GMT",
+        ] {
+            headers.insert(header::RETRY_AFTER, invalid.parse().unwrap());
+            assert_eq!(retry_after(&headers, now), Duration::ZERO);
+        }
+        headers.insert(
+            header::RETRY_AFTER,
+            "Wed, 30 Dec 2026 10:00:45 GMT".parse().unwrap(),
+        );
+        assert_eq!(retry_after(&headers, now), Duration::from_secs(45));
+        headers.insert("x-amz-retry-after", "12500".parse().unwrap());
+        assert_eq!(retry_after(&headers, now), Duration::from_secs(45));
+        headers.insert(header::RETRY_AFTER, "10".parse().unwrap());
+        assert_eq!(retry_after(&headers, now), Duration::from_millis(12500));
+    }
+
+    #[tokio::test]
+    async fn throttling_keeps_the_device_challenge_available_for_approval() {
+        let mut device = challenge(REGIONAL, "ABCD-EFGH").unwrap();
+        let limited = axum::http::Response::builder()
+            .status(429)
+            .body("")
+            .unwrap();
+        assert_eq!(device.poll_response(limited.into()).await, Ok(None));
+        let data =
+            json!({"accessToken":"test-access","refreshToken":"test-refresh","expiresIn":3600});
+        let approved = axum::http::Response::new(data.to_string());
+        let result = device
+            .poll_response(approved.into())
+            .await
+            .unwrap()
+            .unwrap();
+        let (grant, token) = device.authorize(&result).unwrap();
+        assert!(grant.valid() && token.usable());
+    }
+
+    #[tokio::test]
+    async fn only_device_polls_resume_after_http_throttling_within_the_original_deadline() {
+        let throttled = |delay: &str| {
+            Response::from(
+                axum::http::Response::builder()
+                    .status(429)
+                    .header(header::RETRY_AFTER, delay)
+                    .body("private, non-JSON error")
+                    .unwrap(),
+            )
+        };
+        for path in ["client/register", "device_authorization", "token"] {
+            assert_eq!(reply(throttled("20"), path, false).await, Err(THROTTLED));
+        }
+        let mut device = challenge(REGIONAL, "ABCD-EFGH").unwrap();
+        let deadline = device.deadline;
+        let before = Instant::now();
+        assert_eq!(device.poll_response(throttled("20")).await, Ok(None));
+        assert!(device.next >= before + Duration::from_secs(20));
+        assert_eq!(device.interval, Duration::from_secs(8));
+        assert_eq!(device.poll(&Client::new()).await, Ok(None));
+        let before = Instant::now();
+        assert_eq!(device.poll_response(throttled("invalid")).await, Ok(None));
+        assert!(device.next >= before + Duration::from_secs(13));
+        assert_eq!(device.interval, Duration::from_secs(13));
+        assert_eq!(
+            device
+                .poll_response(throttled("18446744073709551615"))
+                .await,
+            Ok(None)
+        );
+        assert_eq!(device.deadline, deadline);
+        assert_eq!(device.next, deadline);
+        device.deadline = Instant::now();
+        assert_eq!(device.poll_response(throttled("0")).await, Err(EXPIRED));
     }
 
     #[test]

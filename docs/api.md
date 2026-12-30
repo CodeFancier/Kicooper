@@ -91,7 +91,7 @@ CC Switch receives the temporary key through the registered `ccswitch://` handle
 
 | Field | What it counts |
 | --- | --- |
-| `requests` | JSON and streaming generation requests that passed initial validation. Authentication failures, rate-limit rejections, model listings and usage queries are excluded. |
+| `requests` | JSON and streaming generation requests that passed initial validation. Local authentication failures, local concurrency rejections, model listings and usage queries are excluded. |
 | `active`, `completed`, `failed`, `cancelled` | Requests in each state. Their sum equals `requests`. |
 | `model_requests` | Requests per resolved model ID. A request stays under `kiro-default` until Kiro reports a selection. |
 | `reported` | Requests for which the CLI reported credits. |
@@ -105,6 +105,8 @@ Kiro reports credits rather than exact token counts. The Responses `usage` field
 
 - **400** — Check the model ID, text history, request fields and required headers. For APP mode, also check the prompt size and IDE context references.
 - **401** — Check the [current key](../README.md#faq). Requests with an `Origin` or `Sec-Fetch-Site` header are rejected even with a valid key.
-- **429** — Wait for an active request to finish. CLI and Kicooper sign-ins support two requests at a time. APP mode handles one.
+- **429** — If all local workers are busy, wait for an active request to finish. CLI and Kicooper sign-ins support two requests at a time. APP mode handles one. If Kiro reports a rate limit, back off before sending another request. These upstream failures count toward `failed` and appear as **上游限流** in the log.
+
+Once a stream starts, check its final event even when the HTTP status is 200. For an upstream rate limit, Messages sends an `error` event with `error.type` set to `rate_limit_error`. Responses sends `response.failed` with `response.error.code` set to `rate_limit_exceeded`. Any text received so far is incomplete. Kicooper never resends the prompt automatically.
 
 Open **运行日志** to see the protocol, model, outcome and duration. Kicooper keeps the latest 200 events in memory across proxy restarts and clears them when you quit. Only the desktop app can read these logs. They exclude API keys, account details, prompts, replies and raw CLI output.

@@ -1,12 +1,20 @@
 # Kiro LB backend review
 
 - Source [minpeter/kiro-lb](https://github.com/minpeter/kiro-lb) on `main`
-- Reviewed through `598ce70ecd3568a90e842b5ca6964d58bbeb3f6c`
+- Reviewed through `15dcfa0dd7dacae5cdd6758894f115f7d44c2b78`
 - Kicooper branch `sync/kiro-lb-rust`
 
 The scheduled Codex task compares new upstream commits with the revision above. It evaluates behavior that fits Kicooper's local Kiro CLI and ACP sessions. Kiro LB uses AGPL-3.0 and Kicooper uses Apache-2.0. Implement changes independently and keep upstream code, scripts and workflows out of this branch.
 
 For each applicable update, add a regression test and run `cargo fmt --all -- --check`, `cargo clippy --locked --all-targets -- -D warnings` and `cargo test --locked`. Advance the revision with the tested change. Leave the revision in place if work is blocked or incomplete. Review and merge into `main` separately.
+
+## 2026-12-30 · Rate limits during sign-in and generation
+
+The [two commits through v0.2.22](https://github.com/minpeter/kiro-lb/compare/598ce70ecd3568a90e842b5ca6964d58bbeb3f6c...15dcfa0dd7dacae5cdd6758894f115f7d44c2b78) include [#147](https://github.com/minpeter/kiro-lb/pull/147) and the release notes. Kicooper already limits each local CLI or browser proxy to two requests and the paired IDE to one. Its single source stays fixed until shutdown. Account routing, adjustable concurrency and per-account request budgets do not apply.
+
+When AWS returns HTTP 429 during device approval polling, Kicooper keeps the challenge and increases the polling interval by five seconds, as it does for OAuth `slow_down`. For the next poll it also honors the longer valid delay from `Retry-After` (seconds or an HTTP date) and `x-amz-retry-after` (milliseconds). No wait extends the original deadline. Registration, token refresh and prompt submission remain single attempts.
+
+An explicit numeric ACP error code 429 or a throttled browser token refresh now produces a safe rate-limit error. Kicooper returns HTTP 429 before streaming or a terminal failure event during a stream. Tests cover both APIs, account usage, malformed retry hints, expiry, recovery, redaction and single prompt submission.
 
 ## 2026-12-28 · Local streaming and JSON responses
 

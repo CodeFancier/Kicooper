@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 use std::path::Path;
 
 const UNAVAILABLE: &str = "未能读取账户用量，请检查网络和 Kiro CLI 版本后重试";
+const THROTTLED: &str = "账户用量查询过于频繁，请稍后重试";
 
 /// Only release a result for the login that the desktop user saw when opening the view.
 pub async fn read(binary: &Path, expected: &Identity) -> Checked<Value> {
@@ -12,6 +13,7 @@ pub async fn read(binary: &Path, expected: &Identity) -> Checked<Value> {
         .await
         .map_err(|e| match e {
             acp::LOGIN => "请先运行 kiro-cli login 登录",
+            acp::RATE_LIMITED => THROTTLED,
             acp::TIMEOUT => "读取账户用量超时，请重试",
             _ => UNAVAILABLE,
         })?;
@@ -25,6 +27,7 @@ pub async fn read_browser(binary: &Path, account: &Account) -> Checked<Value> {
         .await
         .map_err(|e| match e {
             acp::BROWSER_LOGIN | acp::NO_CALLBACK => e,
+            acp::RATE_LIMITED => THROTTLED,
             acp::TIMEOUT => "读取账户用量超时，请重试",
             _ => UNAVAILABLE,
         })?;
@@ -184,6 +187,7 @@ IFS= read -r query
 case "$query" in *'"method":"_kiro/account/getUsage"'*'"params":{}'*) ;; *) exit 1 ;; esac
 case "$(cat "$0.mode")" in
     switch) touch "$0.changed" ;;
+    throttled) echo '{"jsonrpc":"2.0","id":2,"error":{"code":429,"message":"private"}}'; exit 0 ;;
     unsupported) echo '{"jsonrpc":"2.0","id":2,"error":{"code":-32601,"message":"private"}}'; exit 0 ;;
 esac
 echo '{"jsonrpc":"2.0","id":2,"result":{"success":true,"data":{"usageBreakdowns":[{"resourceType":"CREDIT","used":0.25,"limit":50}]}}}'
@@ -195,6 +199,8 @@ echo '{"jsonrpc":"2.0","id":2,"result":{"success":true,"data":{"usageBreakdowns"
         assert_eq!(summary["pools"][0]["used"], 0.25);
         fs::write(&mode, "unsupported").unwrap();
         assert_eq!(read(&binary, &identity).await, Err(UNAVAILABLE));
+        fs::write(&mode, "throttled").unwrap();
+        assert_eq!(read(&binary, &identity).await, Err(THROTTLED));
         fs::write(&mode, "switch").unwrap();
         assert_eq!(read(&binary, &identity).await, Err(cli_identity::CHANGED));
     }

@@ -31,6 +31,7 @@ const INVALID_PORT: &str = "KICOOPER_CLI_PORT 必须是 1 到 65535 之间的端
 const INVALID_KEY: &str = "请用 Kicooper 当前的临时密钥设置 KICOOPER_API_KEY";
 const INVALID_MODELS: &str = "模型列表无效，请确认端口对应 Kicooper";
 const INVALID_STREAM: &str = "响应流格式异常，未收到完整回答";
+const THROTTLED: &str = "请求受限，请稍后重试";
 const TOO_LARGE: &str = "请求超过 1 MiB，请缩短输入";
 const WRITE_ERROR: &str = "无法写入标准输出";
 type Result<T> = std::result::Result<T, &'static str>;
@@ -181,7 +182,7 @@ async fn send(request: reqwest::RequestBuilder) -> Result<Response> {
         400 | 422 => Err("请求无效，请用 kp models 检查模型 ID 和输入格式"),
         401 | 403 => Err(INVALID_KEY),
         413 => Err(TOO_LARGE),
-        429 => Err("代理繁忙，请稍后重试"),
+        429 => Err(THROTTLED),
         502..=504 => Err("代理暂不可用，请检查 Kiro CLI 登录状态和代理面板"),
         _ => Err("本机请求失败，请检查代理端口和状态"),
     }
@@ -230,6 +231,11 @@ impl TextStream {
                     "response.completed" if self.wrote_text => return Ok(true),
                     "response.completed" => return Err("代理未返回文本"),
                     "response.incomplete" => return Err("回答已截断"),
+                    "response.failed"
+                        if event["response"]["error"]["code"] == "rate_limit_exceeded" =>
+                    {
+                        return Err(THROTTLED);
+                    }
                     "response.failed" | "error" => return Err("生成失败，请检查 Kicooper 面板"),
                     "response.function_call_arguments.delta" => return Err("kp 不支持工具调用"),
                     _ => {}
@@ -351,6 +357,14 @@ mod tests {
         let done = b"data: {\"type\":\"response.output_text.done\",\"text\":\"duplicate\"}\n\ndata: {\"type\":\"response.completed\"}\n\n";
         assert!(stream.push(done, &mut out).unwrap());
         assert_eq!(out, "你好🙂".as_bytes());
+    }
+
+    #[test]
+    fn stream_rate_limits_use_a_safe_retry_message() {
+        let mut out = Vec::new();
+        let data = b"data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"rate_limit_exceeded\",\"message\":\"private\"}}}\n\n";
+        assert_eq!(TextStream::default().push(data, &mut out), Err(THROTTLED));
+        assert!(out.is_empty());
     }
 
     #[test]

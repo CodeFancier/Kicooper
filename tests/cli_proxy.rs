@@ -26,6 +26,10 @@ id=3
 case "$prompt" in
     *'"method":"session/set_config_option"'*'"value":"external-1"'*)
         printf '%s\n' "$prompt" >> "$0.selections"
+        if [ -f "$0.throttled" ]; then
+            printf '%s\n' '{"jsonrpc":"2.0","id":3,"error":{"code":429,"message":"private model diagnostic"}}'
+            exit 0
+        fi
         printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"configOptions":[{"id":"model","currentValue":"external-1","options":[{"value":"external-1"}]}]}}'
         id=4
         IFS= read -r prompt ;;
@@ -35,6 +39,9 @@ printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":
 case "$prompt" in
     *'"text":"wait"'*) IFS= read -r wait ;;
     *'"text":"interrupt"'*) exit 1 ;;
+    *'"text":"throttle"'*)
+        printf '%s\n' '{"jsonrpc":"2.0","id":3,"error":{"code":429,"message":"private-tool login diagnostic"}}'
+        exit 0 ;;
     *'"text":"malformed-tools"'*)
         printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"mock","update":{"sessionUpdate":"session_info_update","_meta":{"kiro":{"kind":"turn_completion","promptTurnSummaries":[{"usedTools":{"name":"private-tool"}}]}}}}}'
         ;;
@@ -459,6 +466,32 @@ async fn malformed_tool_metadata_cannot_be_overwritten_by_a_later_success() {
     assert_failed_turn("malformed-tools", "protocol").await;
 }
 
+#[tokio::test]
+async fn upstream_429_ends_json_and_streams_without_replaying_the_prompt() {
+    assert_failed_turn("throttle", "rate_limit").await;
+}
+
+#[tokio::test]
+async fn throttled_model_selection_returns_429_before_sse_or_prompt_submission() {
+    let fixture = Fixture::start().await;
+    fs::write(fixture.dir.path().join("kiro-cli.throttled"), "").unwrap();
+    let mut body = turn("responses", true);
+    body["model"] = "external-1".into();
+    let response = fixture.post("responses").json(&body).send().await.unwrap();
+    assert_eq!(response.status(), 429);
+    assert_eq!(
+        response.json::<Value>().await.unwrap()["error"]["type"],
+        "rate_limit_error"
+    );
+    assert_eq!(fixture.calls("selections").lines().count(), 1);
+    assert!(fixture.calls("prompts").is_empty());
+    assert_eq!(
+        fixture.proxy.snapshot()["recent"][0]["reason"],
+        "rate_limit"
+    );
+    fixture.stop().await;
+}
+
 async fn assert_failed_turn(prompt: &str, reason: &str) {
     let fixture = Fixture::start().await;
     for (path, failure) in [("messages", "error"), ("responses", "response.failed")] {
@@ -481,12 +514,32 @@ async fn assert_failed_turn(prompt: &str, reason: &str) {
                     .next_back();
                 assert_eq!(last, Some(failure));
                 assert!(!text.contains("message_stop") && !text.contains("response.completed"));
+                if reason == "rate_limit" {
+                    let data = text
+                        .lines()
+                        .filter_map(|line| line.strip_prefix("data: "))
+                        .next_back()
+                        .unwrap();
+                    let event: Value = serde_json::from_str(data).unwrap();
+                    if path == "messages" {
+                        assert_eq!(event["error"]["type"], "rate_limit_error");
+                    } else {
+                        assert_eq!(event["response"]["error"]["code"], "rate_limit_exceeded");
+                    }
+                }
             } else {
-                assert_eq!(status, 502);
+                if reason == "rate_limit" {
+                    assert_eq!(status, 429);
+                    let body: Value = serde_json::from_str(&text).unwrap();
+                    assert_eq!(body["error"]["type"], "rate_limit_error");
+                } else {
+                    assert_eq!(status, 502);
+                }
                 assert!(!text.contains("Hello"));
             }
         }
     }
+    assert_eq!(fixture.calls("prompts").lines().count(), 4);
     let stats = fixture.proxy.snapshot();
     assert_eq!(stats["failed"], 4);
     assert_eq!(stats["usage"]["total"]["model_requests"], json!({"fast":4}));
