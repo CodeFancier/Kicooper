@@ -51,7 +51,7 @@ const outcomes = { completed: "完成", failed: "失败", cancelled: "中断" };
 const reasons: Record<string, string> = {
   connection: "无法建立会话", identity: "登录状态变化", model: "模型不可用", protocol: "回复格式异常",
   timeout: "响应超时", unsupported_input: "仅支持文本对话", interrupted: "连接中断",
-  upstream_auth: "请重新登录", tool_denied: "已拦截工具调用",
+  upstream_auth: "请重新登录", rate_limit: "上游限流", tool_denied: "已拦截工具调用",
   declined: "已在 Kiro 中拒绝", app_tool_output: "工具会话回复已丢弃",
 };
 

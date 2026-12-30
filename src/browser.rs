@@ -19,6 +19,7 @@ use tokio::sync::Mutex;
 
 const INVALID: &str = "无法解析 AWS 登录响应，请重新登录";
 const NETWORK: &str = "无法连接 AWS 登录服务，请检查网络后重试";
+pub(crate) const THROTTLED: &str = "AWS 登录请求过于频繁，请稍后重试";
 const RELOGIN: &str = "请移除 Kicooper 中失效的授权并重新登录";
 
 fn client() -> Checked<Client> {

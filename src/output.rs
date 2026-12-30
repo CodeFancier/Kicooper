@@ -165,11 +165,22 @@ impl Output {
     }
 
     pub fn failed(&self, reason: &str) -> Value {
+        let limited = reason == acp::RATE_LIMITED;
         if self.messages() {
-            json!({"type":"error","error":{"type":"api_error","message":reason}})
+            let kind = if limited {
+                "rate_limit_error"
+            } else {
+                "api_error"
+            };
+            json!({"type":"error","error":{"type":kind,"message":reason}})
         } else {
             let mut body = self.envelope("failed");
-            body["error"] = json!({"code":"server_error","message":reason});
+            let code = if limited {
+                "rate_limit_exceeded"
+            } else {
+                "server_error"
+            };
+            body["error"] = json!({"code":code,"message":reason});
             json!({"type":"response.failed","response":body})
         }
     }
